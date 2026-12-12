@@ -1,5 +1,8 @@
 package com.taskpulse.app.data.local.dao
 
+import com.taskpulse.app.domain.model.TaskStatus
+import androidx.room.Transaction
+
 import androidx.room.*
 import com.taskpulse.app.data.local.entity.CategoryEntity
 import com.taskpulse.app.data.local.entity.TaskEntity
@@ -12,8 +15,8 @@ interface TaskDao {
 
     @Query(
         "SELECT * FROM tasks " +
-            "WHERE scheduledDateTime >= :start " +
-            "AND scheduledDateTime < :end " +
+            "WHERE COALESCE(snoozedUntil, scheduledDateTime) >= :start " +
+            "AND COALESCE(snoozedUntil, scheduledDateTime) < :end " +
             "ORDER BY scheduledDateTime ASC"
     )
     fun getTasksForDate(start: String, end: String): Flow<List<TaskEntity>>
@@ -35,13 +38,27 @@ interface TaskDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTask(task: TaskEntity): Long
 
+    @Query("UPDATE tasks SET status = 'MISSED', snoozedUntil = NULL WHERE id = :id AND status IN ('PENDING','SNOOZED') AND COALESCE(snoozedUntil, scheduledDateTime) = :trigger")
+    suspend fun markMissed(id: Long, trigger: String): Int
+
+    @Transaction
+    suspend fun advance(task: TaskEntity, history: TaskEntity): Boolean {
+        val current = getTaskById(task.id) ?: return false
+        if (current.scheduledDateTime != history.scheduledDateTime ||
+            current.status == TaskStatus.COMPLETED || current.snoozedUntil != history.snoozedUntil) return false
+        insertTask(history.copy(id = 0, recurrence = com.taskpulse.app.domain.model.RecurrenceType.NONE,
+            recurrenceDays = "[]", recurrenceEndDate = null, snoozedUntil = null))
+        updateTask(task)
+        return true
+    }
+
     @Update
     suspend fun updateTask(task: TaskEntity)
 
     @Delete
     suspend fun deleteTask(task: TaskEntity)
 
-    @Query("UPDATE tasks SET status = 'COMPLETED', completedAt = :completedAt, updatedAt = :now WHERE id = :id")
+    @Query("UPDATE tasks SET status = 'COMPLETED', snoozedUntil = NULL, completedAt = :completedAt, updatedAt = :now WHERE id = :id")
     suspend fun completeTask(id: Long, completedAt: String, now: String)
 
     @Query(
