@@ -98,6 +98,12 @@ class TaskRepositoryImpl @Inject constructor(
     override suspend fun getTaskById(id: Long): Task? =
         taskDao.getTaskById(id)?.let { it.toDomain(resolveCategory(it.categoryId)) }
 
+    override suspend fun markMissed(task: Task) = taskDao.markMissed(task.id,
+        (task.snoozedUntil ?: task.scheduledDateTime).format(dtFormatter)) == 1
+
+    override suspend fun advance(task: Task, history: Task) =
+        taskDao.advance(task.toEntity(), history.toEntity())
+
     override suspend fun insertTask(task: Task): Long = taskDao.insertTask(task.toEntity())
 
     override suspend fun updateTask(task: Task) = taskDao.updateTask(task.toEntity())
