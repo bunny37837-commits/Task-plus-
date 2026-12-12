@@ -34,6 +34,11 @@ class TaskPulseApp : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
+        androidx.work.WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "check_missed_tasks", androidx.work.ExistingPeriodicWorkPolicy.KEEP,
+            androidx.work.PeriodicWorkRequestBuilder<com.taskpulse.app.worker.MissedTasksWorker>(
+                15, java.util.concurrent.TimeUnit.MINUTES).build()
+        )
         appScope.launch {
             try {
                 appDataStore.seedDefaultCategoriesIfNeeded()
