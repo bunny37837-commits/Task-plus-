@@ -37,6 +37,24 @@ class ExactAlarmScheduler @Inject constructor(
         }
     }
 
+    fun scheduleOrReport(task: Task): Boolean {
+        if (schedule(task)) return true
+        requestRecovery()
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(context, "Reminder not scheduled. Check Alarms & reminders in Settings.",
+                android.widget.Toast.LENGTH_LONG).show()
+        }
+        return false
+    }
+
+    fun requestRecovery() {
+        androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+            "reschedule_tasks", androidx.work.ExistingWorkPolicy.KEEP,
+            androidx.work.OneTimeWorkRequestBuilder<RescheduleTasksWorker>()
+                .setInitialDelay(15, java.util.concurrent.TimeUnit.SECONDS).build()
+        )
+    }
+
     fun schedule(task: Task): Boolean {
         if (!hasExactAlarmPermission()) {
             Log.w(TAG, "No exact alarm permission for task ${task.id}")
@@ -61,6 +79,7 @@ class ExactAlarmScheduler @Inject constructor(
                 action = "com.taskpulse.TASK_ALARM"
                 putExtra("TASK_ID", task.id)
                 putExtra("TASK_TITLE", task.title)
+                putExtra("TASK_SOUND", task.reminderSound)
                 putExtra("TASK_DESC", task.description)
                 putExtra("TASK_SHOW_OVERLAY", task.showOverlay)
                 putExtra("TASK_VIBRATE", task.vibrate)

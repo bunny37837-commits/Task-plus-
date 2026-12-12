@@ -1,10 +1,4 @@
 package com.taskpulse.app.worker
 
-fun taskRequestCode(taskId: Long): Int {
-    val bounded = if (taskId in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
-        taskId.toInt()
-    } else {
-        (taskId % Int.MAX_VALUE).toInt()
-    }
-    return bounded.coerceAtLeast(1)
-}
+// The foreground service must not replace individual task notifications.
+internal const val OVERLAY_NOTIFICATION_ID = -1

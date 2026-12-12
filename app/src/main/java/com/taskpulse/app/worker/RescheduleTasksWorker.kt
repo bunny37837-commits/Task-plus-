@@ -22,6 +22,7 @@ class RescheduleTasksWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         return try {
+            if (!alarmScheduler.hasExactAlarmPermission()) return Result.success()
             val now = LocalDateTime.now()
             val tasks = getPendingTasksUseCase().first() // ✅ sirf ek baar read
             val futureTasks = tasks.filter {
@@ -32,7 +33,7 @@ class RescheduleTasksWorker @AssistedInject constructor(
                 tag,
                 "Reschedule started: totalPending=${tasks.size}, futurePending=${futureTasks.size}"
             )
-            futureTasks.forEach { alarmScheduler.schedule(it) }
+            if (futureTasks.map { alarmScheduler.schedule(it) }.any { !it }) return Result.retry()
             Log.i(tag, "Reschedule finished: rescheduled=${futureTasks.size}")
             Result.success()
         } catch (e: Exception) {

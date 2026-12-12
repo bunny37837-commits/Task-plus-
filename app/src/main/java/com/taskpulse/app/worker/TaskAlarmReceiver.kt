@@ -49,6 +49,7 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         val desc = intent.getStringExtra("TASK_DESC") ?: ""
         val showOverlay = intent.getBooleanExtra("TASK_SHOW_OVERLAY", true)
         val vibrate = intent.getBooleanExtra("TASK_VIBRATE", true)
+        val sound = intent.getStringExtra("TASK_SOUND") ?: "default"
         val canDrawOverlays = Settings.canDrawOverlays(context)
 
         Log.i(
@@ -71,6 +72,7 @@ class TaskAlarmReceiver : BroadcastReceiver() {
                     putExtra("TASK_DESC", desc)
                     putExtra("TASK_SHOW_OVERLAY", true)
                     putExtra("TASK_VIBRATE", vibrate)
+                    putExtra("TASK_SOUND", sound)
                 }
 
                 try {
@@ -88,11 +90,11 @@ class TaskAlarmReceiver : BroadcastReceiver() {
                         title = title,
                         desc = desc,
                         fullScreen = needsFullScreenAssist,
-                        vibrate = vibrate,
+                        vibrate = vibrate, sound = sound, overlayActive = true,
                     )
                 } catch (e: Exception) {
                     Log.e(tag, "Overlay service start failed, using full-screen fallback: taskId=$taskId", e)
-                    postNotification(context, taskId, title, desc, fullScreen = true, vibrate = vibrate)
+                    postNotification(context, taskId, title, desc, fullScreen = true, vibrate = vibrate, sound = sound)
                 }
             } else {
                 Log.w(
@@ -100,7 +102,7 @@ class TaskAlarmReceiver : BroadcastReceiver() {
                     "Overlay unavailable, using full-screen fallback: taskId=$taskId, " +
                         "showOverlay=$showOverlay, canDrawOverlays=$canDrawOverlays"
                 )
-                postNotification(context, taskId, title, desc, fullScreen = true, vibrate = vibrate)
+                postNotification(context, taskId, title, desc, fullScreen = true, vibrate = vibrate, sound = sound)
             }
         } finally {
             if (wakeLock.isHeld) wakeLock.release()
@@ -114,6 +116,8 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         desc: String,
         fullScreen: Boolean,
         vibrate: Boolean,
+        sound: String,
+        overlayActive: Boolean = false,
     ) {
         val canUseFullScreenIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             context.getSystemService(NotificationManager::class.java)
@@ -181,7 +185,22 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(context, TaskPulseApp.CHANNEL_REMINDERS)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val channelId = "task_${sound}_${vibrate}"
+        if (manager.getNotificationChannel(channelId) == null) {
+            val channel = android.app.NotificationChannel(channelId,
+                "Reminders · $sound" + if (vibrate) " · vibrate" else "", NotificationManager.IMPORTANCE_HIGH)
+            channel.enableVibration(vibrate)
+            val tone = when (sound) {
+                "silent" -> null
+                "alarm" -> android.provider.Settings.System.DEFAULT_ALARM_ALERT_URI
+                else -> android.provider.Settings.System.DEFAULT_NOTIFICATION_URI
+            }
+            channel.setSound(tone, android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_ALARM).build())
+            manager.createNotificationChannel(channel)
+        }
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(if (desc.isBlank()) "Task reminder" else desc)
@@ -195,7 +214,7 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             .addAction(0, "Complete", completePendingIntent)
             .addAction(0, "Snooze ${DEFAULT_SNOOZE_MINUTES}m", snoozePendingIntent)
 
-        if (!vibrate) {
+        if (overlayActive) {
             builder.setSilent(true)
             builder.setDefaults(0)
             builder.setVibrate(longArrayOf(0L))
@@ -269,6 +288,8 @@ class TaskAlarmReceiver : BroadcastReceiver() {
     private fun cancelNotification(context: Context, taskId: Long) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(taskRequestCode(taskId))
+        context.sendBroadcast(Intent("com.taskpulse.STOP_ALERT").setPackage(context.packageName)
+            .putExtra("TASK_ID", taskId))
     }
 
     private fun fullScreenPendingIntentOptions() =

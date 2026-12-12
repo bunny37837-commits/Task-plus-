@@ -20,7 +20,7 @@ class MissedTasksWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val getAllTasksUseCase: GetAllTasksUseCase,
-    private val updateTaskUseCase: UpdateTaskUseCase,
+    private val repo: com.taskpulse.app.domain.repository.TaskRepository,
     private val alarmScheduler: ExactAlarmScheduler,
     private val appDataStore: AppDataStore,
 ) : CoroutineWorker(context, params) {
@@ -29,7 +29,7 @@ class MissedTasksWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         return try {
             val now = LocalDateTime.now()
-            val graceSeconds = 30L
+            val graceSeconds = 150L
             val overdueCutoff = now.minusSeconds(graceSeconds)
             val autoReschedule = appDataStore.shouldAutoRescheduleMissed()
             val tasks = getAllTasksUseCase().first()
@@ -40,6 +40,7 @@ class MissedTasksWorker @AssistedInject constructor(
                 !triggerAt.isAfter(overdueCutoff)
             }
 
+            var failed = false
             var markedMissed = 0
             var rescheduled = 0
 
@@ -52,12 +53,12 @@ class MissedTasksWorker @AssistedInject constructor(
                         status = TaskStatus.PENDING,
                         completedAt = null,
                     )
-                    updateTaskUseCase(updated)
+                    if (!repo.advance(updated, task.copy(status = TaskStatus.MISSED))) return@forEach
                     alarmScheduler.cancel(task.id)
-                    alarmScheduler.schedule(updated)
+                    if (!alarmScheduler.schedule(updated)) failed = true
                     rescheduled++
                 } else {
-                    updateTaskUseCase(task.copy(status = TaskStatus.MISSED, snoozedUntil = null))
+                    if (!repo.markMissed(task)) return@forEach
                     alarmScheduler.cancel(task.id)
                     markedMissed++
                 }
@@ -67,6 +68,7 @@ class MissedTasksWorker @AssistedInject constructor(
                 tag,
                 "Missed task scan complete: overdue=${overdue.size}, markedMissed=$markedMissed, rescheduled=$rescheduled, autoReschedule=$autoReschedule"
             )
+            if (failed) alarmScheduler.requestRecovery()
             Result.success()
         } catch (e: Exception) {
             Log.e(tag, "Missed task scan failed", e)
