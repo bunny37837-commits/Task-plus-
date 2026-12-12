@@ -42,6 +42,16 @@ import javax.inject.Inject
 
 @AndroidEntryPoint
 class OverlayService : Service() {
+    private val waiting = linkedMapOf<Long, Intent>()
+    private var activeId: Long? = null
+    private val stopReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getLongExtra("TASK_ID", -1)
+            waiting.remove(id)
+            if (activeId == id) dismiss(id)
+        }
+    }
+
     private val tag = "OverlayService"
 
     @Inject lateinit var completeTaskUseCase: CompleteTaskUseCase
@@ -60,10 +70,22 @@ class OverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         ensureNotificationChannel()
+        androidx.core.content.ContextCompat.registerReceiver(this, stopReceiver,
+            android.content.IntentFilter("com.taskpulse.STOP_ALERT"),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val taskId      = intent?.getLongExtra("TASK_ID", -1L) ?: -1L
+        if (intent == null) return START_NOT_STICKY
+        val id = intent.getLongExtra("TASK_ID", -1L)
+        if (activeId == null) present(intent)
+        else if (activeId != id) waiting[id] = intent
+        return START_NOT_STICKY
+    }
+
+    private fun present(intent: Intent) {
+        val taskId = intent.getLongExtra("TASK_ID", -1L)
+        activeId = taskId
         val title       = intent?.getStringExtra("TASK_TITLE") ?: "Reminder"
         val desc        = intent?.getStringExtra("TASK_DESC") ?: ""
         val showOverlay = intent?.getBooleanExtra("TASK_SHOW_OVERLAY", true) ?: true
@@ -88,15 +110,17 @@ class OverlayService : Service() {
             Log.w(tag, "Triggering notification fallback after foreground start failure: taskId=$taskId")
             launchAlertFallback(taskId, title, desc)
             stopSelf()
-            return START_NOT_STICKY
+            return
         }
 
         Log.i(tag, "Before vibration stage: taskId=$taskId, vibrate=$vibrate")
         if (vibrate) doVibrate()
         Log.i(tag, "After vibration stage: taskId=$taskId, vibrate=$vibrate")
-        playRingtone()
+        val sound = intent.getStringExtra("TASK_SOUND") ?: "default"
+        if (sound != "silent") playRingtone(sound)
 
         if (showOverlay) showOverlay(taskId, title, desc)
+        if (activeId != taskId) return
 
         // Auto-dismiss after 2 minutes
         autoDismissJob = serviceScope.launch {
@@ -104,7 +128,6 @@ class OverlayService : Service() {
             dismiss(taskId)
         }
 
-        return START_NOT_STICKY
     }
 
     private fun ensureNotificationChannel() {
@@ -133,7 +156,7 @@ class OverlayService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notif = Notification.Builder(this, TaskPulseApp.CHANNEL_REMINDERS)
+        val notif = Notification.Builder(this, TaskPulseApp.CHANNEL_OVERLAY)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(desc.ifBlank { "Tap to open" })
@@ -143,12 +166,12 @@ class OverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceCompat.startForeground(
                 this,
-                requestCode,
+                com.taskpulse.app.worker.OVERLAY_NOTIFICATION_ID,
                 notif,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             )
         } else {
-            startForeground(requestCode, notif)
+            startForeground(com.taskpulse.app.worker.OVERLAY_NOTIFICATION_ID, notif)
         }
         Log.i(tag, "Foreground notification started: taskId=$taskId")
     }
@@ -209,9 +232,9 @@ class OverlayService : Service() {
         }
     }
 
-    private fun playRingtone() {
+    private fun playRingtone(sound: String) {
         try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            val uri = RingtoneManager.getDefaultUri(if (sound == "alarm") RingtoneManager.TYPE_ALARM else RingtoneManager.TYPE_NOTIFICATION)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             ringtone = RingtoneManager.getRingtone(this, uri)?.also {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -317,7 +340,7 @@ class OverlayService : Service() {
             Log.e(tag, "Overlay addView failed: taskId=$taskId", e)
             Log.w(tag, "Before fallback notification post: taskId=$taskId")
             launchAlertFallback(taskId, title, desc)
-            dismiss(taskId)
+            dismiss(taskId, keepNotification = true)
         }
     }
 
@@ -427,16 +450,19 @@ class OverlayService : Service() {
             }
         }.toBundle()
 
-    private fun dismiss(taskId: Long) {
+    private fun dismiss(taskId: Long, keepNotification: Boolean = false) {
+        if (activeId != taskId) return
         autoDismissJob?.cancel()
         stopRingtone()
-        cancelNotification(taskId)
+        if (!keepNotification) cancelNotification(taskId)
         overlayView?.let {
             try { windowManager.removeView(it) } catch (_: Exception) {}
         }
         overlayView = null
         Log.i(tag, "Service dismiss called: taskId=$taskId")
-        stopSelf()
+        activeId = null
+        val next = waiting.keys.firstOrNull()?.let { waiting.remove(it) }
+        if (next == null) stopSelf() else present(next)
     }
 
     private fun cancelNotification(taskId: Long) {
@@ -446,6 +472,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(stopReceiver)
         super.onDestroy()
         stopRingtone()
         serviceScope.cancel()

@@ -2,6 +2,8 @@ package com.taskpulse.app.overlay
 
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -115,8 +117,8 @@ fun OverlayScreen(
                             fontSize = 12.sp
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m").forEach { (min, label) ->
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h").forEach { (min, label) ->
                                 OutlinedButton(
                                     onClick = { onSnooze(min) },
                                     shape = RoundedCornerShape(8.dp),
