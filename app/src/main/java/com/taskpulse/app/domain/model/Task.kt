@@ -52,18 +52,21 @@ enum class RecurrenceType(val label: String) {
 }
 
 fun Task.nextRecurringOccurrence(referenceTime: LocalDateTime = LocalDateTime.now()): LocalDateTime? {
-    if (recurrence == RecurrenceType.NONE || recurrence == RecurrenceType.CUSTOM) return null
+    if (recurrence == RecurrenceType.NONE) return null
 
     var next = scheduledDateTime
-    while (!next.isAfter(referenceTime)) {
+    if (recurrence == RecurrenceType.CUSTOM && recurrenceDays.none { it in 1..7 }) return null
+    do {
         next = when (recurrence) {
             RecurrenceType.DAILY -> next.plusDays(1)
             RecurrenceType.WEEKDAYS -> next.nextWeekday()
             RecurrenceType.WEEKLY -> next.plusWeeks(1)
             RecurrenceType.MONTHLY -> next.plusMonths(1)
-            RecurrenceType.NONE, RecurrenceType.CUSTOM -> return null
+            RecurrenceType.CUSTOM -> generateSequence(next.plusDays(1)) { it.plusDays(1) }
+                .first { it.dayOfWeek.value in recurrenceDays }
+            RecurrenceType.NONE -> return null
         }
-    }
+    } while (!next.isAfter(referenceTime))
 
     return if (recurrenceEndDate != null && next.toLocalDate().isAfter(recurrenceEndDate)) {
         null
