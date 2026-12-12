@@ -36,7 +36,7 @@ class GeminiAiTaskParser @Inject constructor(
             val json = requestGemini(message, apiKey)
             parseDraftJson(json)
         }.recoverCatching {
-            fallback.parse(message).getOrThrow()
+            fallback.parse(message).getOrThrow().copy(localFallback = true)
         }
     }
 
@@ -51,7 +51,7 @@ class GeminiAiTaskParser @Inject constructor(
         }
 
         val prompt = """
-            You are a task parser.
+            You are a task parser. Current local date and time: ${java.time.LocalDateTime.now()}.
             Convert user reminder request into strict JSON with keys:
             title, description, date, time, recurrence, priority.
 

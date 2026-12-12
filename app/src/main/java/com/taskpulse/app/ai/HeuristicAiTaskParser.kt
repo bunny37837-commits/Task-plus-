@@ -15,7 +15,8 @@ class HeuristicAiTaskParser @Inject constructor() : AiTaskParser {
         require(raw.isNotBlank()) { "Please type what you want to be reminded about." }
 
         val lower = raw.lowercase(Locale.getDefault())
-        val now = LocalDate.now()
+        val timestamp = java.time.LocalDateTime.now()
+        val now = timestamp.toLocalDate()
 
         val date = when {
             "day after tomorrow" in lower -> now.plusDays(2)
@@ -23,7 +24,8 @@ class HeuristicAiTaskParser @Inject constructor() : AiTaskParser {
             else -> parseDate(lower) ?: now
         }
 
-        val time = parseTime(lower) ?: LocalTime.now().plusMinutes(5).withSecond(0).withNano(0)
+        val parsedTime = parseTime(lower)
+        val time = parsedTime ?: timestamp.plusMinutes(5).toLocalTime().withSecond(0).withNano(0)
 
         val recurrence = when {
             "every day" in lower || "daily" in lower -> RecurrenceType.DAILY
@@ -52,7 +54,7 @@ class HeuristicAiTaskParser @Inject constructor() : AiTaskParser {
 
         TaskDraft(
             title = title.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() },
-            date = date,
+            date = if (parsedTime == null && date == now) timestamp.plusMinutes(5).toLocalDate() else date,
             time = time,
             recurrence = recurrence,
             priority = priority,
