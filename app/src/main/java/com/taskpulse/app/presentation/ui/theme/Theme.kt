@@ -41,11 +41,11 @@ private val DarkColorScheme = darkColorScheme(
     onPrimary = Color.White,
     secondary = AccentCyan,
     onSecondary = Color.White,
-    background = Background,
-    surface = SurfaceCard,
-    onBackground = TextPrimary,
-    onSurface = TextPrimary,
-    outline = BorderColor,
+    background = DarkBackground,
+    surface = DarkSurfaceCard,
+    onBackground = DarkTextPrimary,
+    onSurface = DarkTextPrimary,
+    outline = DarkBorderColor,
     error = Danger,
 )
 
@@ -71,6 +71,6 @@ fun TaskPulseTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = AppTypography,
-        content = content,
+        content = { androidx.compose.runtime.CompositionLocalProvider(LocalDark provides darkTheme, content = content) },
     )
 }
