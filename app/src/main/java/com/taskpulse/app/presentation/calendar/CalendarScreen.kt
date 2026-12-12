@@ -27,7 +27,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.taskpulse.app.domain.model.Task
-import com.taskpulse.app.domain.usecase.GetTasksForDateUseCase
+import com.taskpulse.app.domain.usecase.*
+import kotlinx.coroutines.launch
 import com.taskpulse.app.presentation.components.TaskCard
 import com.taskpulse.app.presentation.ui.theme.*
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -42,6 +43,8 @@ import javax.inject.Inject
 
 @HiltViewModel
 class CalendarViewModel @Inject constructor(
+    private val completeTask: CompleteTaskUseCase,
+    private val deleteTask: DeleteTaskUseCase,
     private val getTasksForDateUseCase: GetTasksForDateUseCase,
 ) : ViewModel() {
 
@@ -55,6 +58,8 @@ class CalendarViewModel @Inject constructor(
         getTasksForDateUseCase(date)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    fun complete(id: Long) = viewModelScope.launch { completeTask(id) }
+    fun delete(task: com.taskpulse.app.domain.model.Task) = viewModelScope.launch { deleteTask(task) }
     fun selectDate(date: LocalDate) { _selectedDate.value = date }
     fun nextMonth() { _currentMonth.update { it.plusMonths(1) } }
     fun prevMonth() { _currentMonth.update { it.minusMonths(1) } }
@@ -66,7 +71,7 @@ class CalendarViewModel @Inject constructor(
 @Composable
 fun CalendarScreen(
     onBack: () -> Unit,
-    onAddTask: () -> Unit,
+    onAddTask: (LocalDate) -> Unit,
     onTaskDetail: (Long) -> Unit,
     viewModel: CalendarViewModel = hiltViewModel(),
 ) {
@@ -92,7 +97,7 @@ fun CalendarScreen(
             }
             Text("Calendar", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             IconButton(
-                onClick = onAddTask,
+                onClick = { onAddTask(selectedDate) },
                 modifier = Modifier.clip(CircleShape).background(PrimaryPurple),
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Add", tint = Color.White)
@@ -179,7 +184,7 @@ fun CalendarScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(tasks, key = { it.id }) { task ->
-                    TaskCard(task = task, onComplete = {}, onDelete = {}, onClick = { onTaskDetail(task.id) })
+                    TaskCard(task = task, onComplete = { viewModel.complete(task.id) }, onDelete = { viewModel.delete(task) }, onClick = { onTaskDetail(task.id) })
                 }
                 item { Spacer(Modifier.height(16.dp)) }
             }
