@@ -189,7 +189,7 @@ class OverlayService : Service() {
                 "unsupported"
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
                 val vibrator = vm.defaultVibrator
                 Log.i(
