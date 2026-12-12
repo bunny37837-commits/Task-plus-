@@ -118,7 +118,7 @@ fun TaskCard(
                 }
                 SwipeToDismissBoxValue.StartToEnd -> {
                     onComplete()
-                    true
+                    false
                 }
                 else -> false
             }
@@ -221,7 +221,7 @@ fun TaskCard(
                     Spacer(Modifier.height(4.dp))
 
                     Text(
-                        text = "${task.scheduledDateTime.format(timeFormatter)} · ${task.scheduledDateTime.format(dateFormatter)}",
+                        text = "${(task.snoozedUntil ?: task.scheduledDateTime).format(timeFormatter)} · ${(task.snoozedUntil ?: task.scheduledDateTime).format(dateFormatter)}",
                         fontSize = 12.sp,
                         color = TextSecondary,
                     )
