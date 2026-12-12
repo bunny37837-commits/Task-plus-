@@ -1,5 +1,6 @@
 package com.taskpulse.app.presentation.addtask
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
@@ -32,6 +33,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun AddTaskScreen(
     taskId: Long?,
+    initialDay: Long? = null,
     onBack: () -> Unit,
     onSaved: () -> Unit,
     viewModel: AddTaskViewModel = hiltViewModel(),
@@ -40,7 +42,10 @@ fun AddTaskScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(taskId) { taskId?.let { viewModel.loadTask(it) } }
+    LaunchedEffect(taskId, initialDay) {
+        if (taskId != null) viewModel.loadTask(taskId)
+        else initialDay?.let { viewModel.setDate(java.time.LocalDate.ofEpochDay(it)) }
+    }
     LaunchedEffect(state.saved) { if (state.saved) onSaved() }
     LaunchedEffect(state.error) {
         if (state.error != null) { /* show snackbar via state */ }
@@ -140,9 +145,8 @@ fun AddTaskScreen(
 
             // Recurrence
             FormSection(label = "🔁 Repeat") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                     RecurrenceType.entries
-                        .filter { it != RecurrenceType.CUSTOM }
                         .forEach { recType ->
                         val selected = state.recurrence == recType
                         Surface(
@@ -163,6 +167,22 @@ fun AddTaskScreen(
                 }
             }
 
+            if (state.recurrence == RecurrenceType.CUSTOM) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    java.time.DayOfWeek.values().forEach { day ->
+                        FilterChip(day.value in state.recurrenceDays, { viewModel.toggleDay(day.value) },
+                            { Text(day.name.take(3)) })
+                    }
+                }
+            }
+            FormSection(label = "Reminder sound") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("default", "alarm", "silent").forEach { sound ->
+                        FilterChip(state.sound == sound, { viewModel.setSound(sound) },
+                            { Text(sound.replaceFirstChar { it.uppercase() }) })
+                    }
+                }
+            }
             // Priority
             FormSection(label = "🎯 Priority") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -285,7 +305,7 @@ fun AddTaskScreen(
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let { millis ->
                         viewModel.setDate(java.time.Instant.ofEpochMilli(millis)
-                            .atZone(java.time.ZoneId.systemDefault()).toLocalDate())
+                            .atZone(java.time.ZoneOffset.UTC).toLocalDate())
                     }
                     showDatePicker = false
                 }) { Text("OK", color = PrimaryPurple) }

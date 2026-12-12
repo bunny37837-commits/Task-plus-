@@ -16,12 +16,15 @@ import java.time.LocalTime
 import javax.inject.Inject
 
 data class AddTaskUiState(
+    private val suggested: LocalDateTime = LocalDateTime.now().plusMinutes(5).withSecond(0).withNano(0),
+    val recurrenceDays: List<Int> = emptyList(),
+    val sound: String = "default",
     val title: String = "",
     val description: String = "",
     val selectedCategory: Category? = null,
     val priority: Priority = Priority.MEDIUM,
-    val date: LocalDate = LocalDate.now(),
-    val time: LocalTime = LocalTime.now().plusMinutes(5),
+    val date: LocalDate = suggested.toLocalDate(),
+    val time: LocalTime = suggested.toLocalTime(),
     val recurrence: RecurrenceType = RecurrenceType.NONE,
     val vibrate: Boolean = true,
     val showOverlay: Boolean = true,
@@ -87,12 +90,19 @@ class AddTaskViewModel @Inject constructor(
                 date = task.scheduledDateTime.toLocalDate(),
                 time = task.scheduledDateTime.toLocalTime(),
                 recurrence = task.recurrence,
+                recurrenceDays = task.recurrenceDays,
+                sound = task.reminderSound,
                 vibrate = task.vibrate,
                 showOverlay = task.showOverlay,
             )
         }
     }
 
+    fun setSound(sound: String) = _state.update { it.copy(sound = sound) }
+    fun toggleDay(day: Int) = _state.update {
+        val days = it.recurrenceDays
+        it.copy(recurrenceDays = if (day in days) days - day else days + day)
+    }
     fun setTitle(v: String) = _state.update { it.copy(title = v, error = null) }
     fun setDescription(v: String) = _state.update { it.copy(description = v) }
     fun setCategory(v: Category?) = _state.update { it.copy(selectedCategory = v) }
@@ -110,7 +120,19 @@ class AddTaskViewModel @Inject constructor(
             _state.update { it.copy(error = "Title cannot be empty") }
             return@launch
         }
-        val scheduledDt = LocalDateTime.of(s.date, s.time)
+        if (s.isLoading) return@launch
+        if (s.recurrence == RecurrenceType.CUSTOM && s.recurrenceDays.isEmpty()) {
+            _state.update { it.copy(error = "Select at least one repeat day") }
+            return@launch
+        }
+        val firstDay = generateSequence(s.date) { it.plusDays(1) }.first {
+            when (s.recurrence) {
+                RecurrenceType.CUSTOM -> it.dayOfWeek.value in s.recurrenceDays
+                RecurrenceType.WEEKDAYS -> it.dayOfWeek.value <= 5
+                else -> true
+            }
+        }
+        val scheduledDt = LocalDateTime.of(firstDay, s.time)
         if (scheduledDt.isBefore(LocalDateTime.now())) {
             _state.update { it.copy(error = "Please select a future date and time") }
             return@launch
@@ -119,13 +141,16 @@ class AddTaskViewModel @Inject constructor(
         try {
             val finalTask = if (editingTaskId != null) {
                 val existing = getTaskByIdUseCase(editingTaskId!!)
-                val updatedTask = (existing ?: Task(id = editingTaskId!!, title = s.title.trim(), scheduledDateTime = scheduledDt)).copy(
+                val updatedTask = checkNotNull(existing) { "Task no longer exists" }.copy(
+                    status = TaskStatus.PENDING, completedAt = null, snoozedUntil = null,
                     title = s.title.trim(),
                     description = s.description.trim(),
                     category = s.selectedCategory,
                     priority = s.priority,
                     scheduledDateTime = scheduledDt,
                     recurrence = s.recurrence,
+                    recurrenceDays = s.recurrenceDays,
+                    reminderSound = s.sound,
                     vibrate = s.vibrate,
                     showOverlay = s.showOverlay,
                 )
@@ -141,10 +166,13 @@ class AddTaskViewModel @Inject constructor(
                     priority = s.priority,
                     scheduledDateTime = scheduledDt,
                     recurrence = s.recurrence,
+                    recurrenceDays = s.recurrenceDays,
+                    reminderSound = s.sound,
                     vibrate = s.vibrate,
                     showOverlay = s.showOverlay,
                 )
                 val newId = createTaskUseCase(task)
+                editingTaskId = newId
                 task.copy(id = newId)
             }
 
