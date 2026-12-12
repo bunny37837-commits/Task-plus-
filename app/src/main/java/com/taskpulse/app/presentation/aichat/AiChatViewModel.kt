@@ -1,5 +1,6 @@
 package com.taskpulse.app.presentation.aichat
 
+import kotlinx.coroutines.flow.first
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.taskpulse.app.ai.AiConfigurationException
@@ -27,6 +28,7 @@ data class AiChatUiState(
 
 @HiltViewModel
 class AiChatViewModel @Inject constructor(
+    private val preferences: com.taskpulse.app.data.datastore.AppDataStore,
     private val parser: AiTaskParser,
     private val createTaskUseCase: CreateTaskUseCase,
     private val alarmScheduler: ExactAlarmScheduler,
@@ -36,7 +38,7 @@ class AiChatViewModel @Inject constructor(
     val uiState: StateFlow<AiChatUiState> = _uiState.asStateFlow()
 
     fun setMessage(text: String) {
-        _uiState.update { it.copy(message = text, error = null, feedback = null) }
+        _uiState.update { it.copy(message = text, draft = null, error = null, feedback = null) }
     }
 
     fun setError(message: String) {
@@ -50,14 +52,19 @@ class AiChatViewModel @Inject constructor(
             return@launch
         }
 
-        _uiState.update { it.copy(isLoading = true, error = null, feedback = null) }
+        _uiState.update { it.copy(isLoading = true, draft = null, error = null, feedback = null) }
         parser.parse(text)
             .onSuccess { draft ->
+                if (_uiState.value.message.trim() != text) {
+                    _uiState.update { it.copy(isLoading = false) }
+                    return@launch
+                }
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         draft = draft,
-                        feedback = "I parsed this task. Review and tap Create.",
+                        feedback = if (draft.localFallback) "Gemini unavailable. Local estimate only. Check the date and time."
+                            else "Review the task and tap Create.",
                     )
                 }
             }
@@ -87,23 +94,14 @@ class AiChatViewModel @Inject constructor(
         _uiState.update { it.copy(isLoading = true, error = null, feedback = null) }
 
         runCatching {
-            val id = createTaskUseCase(
-                Task(
-                    title = draft.title,
-                    description = draft.description,
-                    scheduledDateTime = schedule,
-                    priority = draft.priority,
-                    recurrence = draft.recurrence,
-                )
-            )
-            val finalTask = Task(
-                id = id,
-                title = draft.title,
-                description = draft.description,
-                scheduledDateTime = schedule,
-                priority = draft.priority,
+            val task = Task(
+                title = draft.title, description = draft.description,
+                scheduledDateTime = schedule, priority = draft.priority,
                 recurrence = draft.recurrence,
+                vibrate = preferences.defaultVibrateFlow.first(),
+                showOverlay = preferences.defaultShowOverlayFlow.first()
             )
+            val finalTask = task.copy(id = createTaskUseCase(task))
             alarmScheduler.schedule(finalTask)
         }.onSuccess { scheduled ->
             _uiState.update {
