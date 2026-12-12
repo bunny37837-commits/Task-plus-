@@ -18,11 +18,14 @@ import com.taskpulse.app.presentation.taskdetail.TaskDetailScreen
 sealed class Screen(val route: String) {
     object Home       : Screen("home")
     object Calendar   : Screen("calendar")
-    object AddTask    : Screen("add_task?taskId={taskId}") {
+    object AddTask    : Screen("add_task?taskId={taskId}&day={day}") {
         fun withTask(id: Long) = "add_task?taskId=$id"
         val args = listOf(navArgument("taskId") {
             type = NavType.LongType
             defaultValue = -1L
+        }, navArgument("day") {
+            type = NavType.LongType
+            defaultValue = Long.MIN_VALUE
         })
     }
     object TaskDetail : Screen("task_detail/{taskId}") {
@@ -39,7 +42,7 @@ fun TaskPulseNavGraph(navController: NavHostController = rememberNavController()
 
         composable(Screen.Home.route) {
             HomeScreen(
-                onAddTask = { navController.navigate(Screen.AddTask.route) },
+                onAddTask = { navController.navigate("add_task") },
                 onEditTask = { id -> navController.navigate(Screen.AddTask.withTask(id)) },
                 onTaskDetail = { id -> navController.navigate(Screen.TaskDetail.withId(id)) },
                 onCalendar = { navController.navigate(Screen.Calendar.route) },
@@ -52,7 +55,7 @@ fun TaskPulseNavGraph(navController: NavHostController = rememberNavController()
         composable(Screen.Calendar.route) {
             CalendarScreen(
                 onBack = { navController.popBackStack() },
-                onAddTask = { navController.navigate(Screen.AddTask.route) },
+                onAddTask = { day -> navController.navigate("add_task?day=${day.toEpochDay()}") },
                 onTaskDetail = { id -> navController.navigate(Screen.TaskDetail.withId(id)) },
             )
         }
@@ -63,6 +66,7 @@ fun TaskPulseNavGraph(navController: NavHostController = rememberNavController()
         ) { backStack ->
             val taskId = backStack.arguments?.getLong("taskId") ?: -1L
             AddTaskScreen(
+                initialDay = backStack.arguments?.getLong("day")?.takeUnless { it == Long.MIN_VALUE },
                 taskId = if (taskId == -1L) null else taskId,
                 onBack = { navController.popBackStack() },
                 onSaved = { navController.popBackStack() },
