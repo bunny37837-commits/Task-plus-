@@ -15,6 +15,7 @@ import javax.inject.Inject
 enum class HomeFilter { ALL, TODAY, UPCOMING, DONE }
 
 data class HomeUiState(
+    val today: List<Task> = emptyList(),
     val tasks: List<Task> = emptyList(),
     val filter: HomeFilter = HomeFilter.TODAY,
     val isLoading: Boolean = true,
@@ -31,14 +32,25 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _filter = MutableStateFlow(HomeFilter.TODAY)
-    val uiState: StateFlow<HomeUiState> = _filter.flatMapLatest { filter ->
-        val flow = when (filter) {
-            HomeFilter.ALL -> getAllTasksUseCase()
-            HomeFilter.TODAY -> getTasksForDateUseCase(LocalDate.now())
-            HomeFilter.UPCOMING -> getUpcomingTasksUseCase()
-            HomeFilter.DONE -> getAllTasksUseCase().map { it.filter { t -> t.status == TaskStatus.COMPLETED } }
+    private val clock = flow {
+        while (true) {
+            emit(java.time.LocalDateTime.now())
+            kotlinx.coroutines.delay(1000L * (60 - java.time.LocalTime.now().second))
         }
-        flow.map { HomeUiState(tasks = it, filter = filter, isLoading = false) }
+    }
+    val uiState = combine(getAllTasksUseCase(), _filter, clock) { tasks, filter, now ->
+        val ordered = tasks.sortedBy { it.snoozedUntil ?: it.scheduledDateTime }
+        val today = ordered.filter { (it.snoozedUntil ?: it.scheduledDateTime).toLocalDate() == now.toLocalDate() }
+        val visible = when (filter) {
+            HomeFilter.ALL -> ordered
+            HomeFilter.TODAY -> today
+            HomeFilter.UPCOMING -> ordered.filter {
+                (it.status == TaskStatus.PENDING || it.status == TaskStatus.SNOOZED) &&
+                    !(it.snoozedUntil ?: it.scheduledDateTime).isBefore(now)
+            }
+            HomeFilter.DONE -> ordered.filter { it.status == TaskStatus.COMPLETED }
+        }
+        HomeUiState(tasks = visible, today = today, filter = filter, isLoading = false)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
 
     fun setFilter(filter: HomeFilter) { _filter.value = filter }

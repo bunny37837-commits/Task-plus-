@@ -74,7 +74,7 @@ fun HomeScreen(
 
             item {
                 Spacer(Modifier.height(12.dp))
-                SummaryCard(tasks = state.tasks)
+                SummaryCard(tasks = state.today)
             }
 
             item {
@@ -162,7 +162,7 @@ private fun SummaryCard(tasks: List<Task>) {
     val total = tasks.size
     val done = tasks.count { it.status == TaskStatus.COMPLETED }
     val missed = tasks.count { it.status == TaskStatus.MISSED }
-    val pending = tasks.count { it.status == TaskStatus.PENDING }
+    val pending = tasks.count { it.status == TaskStatus.PENDING || it.status == TaskStatus.SNOOZED }
 
     Box(
         modifier = Modifier
