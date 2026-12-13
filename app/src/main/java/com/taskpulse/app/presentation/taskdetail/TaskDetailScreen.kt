@@ -1,5 +1,8 @@
 package com.taskpulse.app.presentation.taskdetail
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.taskpulse.app.domain.model.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -33,14 +36,12 @@ import javax.inject.Inject
 
 @HiltViewModel
 class TaskDetailViewModel @Inject constructor(
-    private val getTaskByIdUseCase: GetTaskByIdUseCase,
+    private val repo: com.taskpulse.app.domain.repository.TaskRepository,
+    private val actions: com.taskpulse.app.domain.usecase.ReminderActions,
 ) : ViewModel() {
-    private val _task = MutableStateFlow<Task?>(null)
-    val task = _task.asStateFlow()
-
-    fun load(id: Long) = viewModelScope.launch {
-        _task.value = getTaskByIdUseCase(id)
-    }
+    fun observe(id: Long) = repo.getAllTasks().map { rows -> rows.firstOrNull { it.id == id } to true }
+    fun complete(t: Task) = viewModelScope.launch { actions.complete(t.id, t.revision) }
+    fun retry(t: Task) = viewModelScope.launch { actions.retry(t) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,8 +52,9 @@ fun TaskDetailScreen(
     onEdit: () -> Unit,
     viewModel: TaskDetailViewModel = hiltViewModel(),
 ) {
-    val task by viewModel.task.collectAsStateWithLifecycle()
-    LaunchedEffect(taskId) { viewModel.load(taskId) }
+    val state by remember(taskId) { viewModel.observe(taskId) }
+        .collectAsStateWithLifecycle(initialValue = Pair<Task?, Boolean>(null, false))
+    val task = state.first
 
     Column(
         modifier = Modifier.fillMaxSize().background(Background)
@@ -67,13 +69,13 @@ fun TaskDetailScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = TextPrimary)
             }
             Text("Task Detail", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            IconButton(onClick = onEdit) {
+            IconButton(onClick = onEdit, enabled = task != null) {
                 Icon(Icons.Default.Edit, "Edit", tint = PrimaryPurple)
             }
         }
 
         task?.let { t ->
-            Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 // Priority bar
                 Box(
                     modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
@@ -96,13 +98,20 @@ fun TaskDetailScreen(
                         DetailRow("Status", t.status.name.lowercase().replaceFirstChar { it.uppercase() })
                         DetailRow("Scheduled", t.scheduledDateTime.format(DateTimeFormatter.ofPattern("MMM d, yyyy 'at' h:mm a")))
                         DetailRow("Recurrence", t.recurrence.label)
+                        t.snoozedUntil?.let { DetailRow("Snoozed until", it.toString().replace('T', ' ').take(16)) }
+                        t.completedAt?.let { DetailRow("Completed", it.toString().replace('T', ' ').take(16)) }
+                        if (t.recurrence == RecurrenceType.CUSTOM) DetailRow("Days",
+                            t.recurrenceDays.sorted().joinToString { java.time.DayOfWeek.of(it).name.take(3) })
+                        t.recurrenceEndDate?.let { DetailRow("Repeat until", it.toString()) }
+                        if (t.active && t.needsAlarm) TextButton(onClick = { viewModel.retry(t) }) { Text("Retry alarm") }
+                        if (t.active || t.status == TaskStatus.MISSED) Button(onClick = { viewModel.complete(t) }) { Text("Complete") }
                         t.category?.let { DetailRow("Category", it.name) }
                     }
                 }
             }
         } ?: run {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = PrimaryPurple)
+                if (state.second) Text("Task no longer available", color = TextPrimary) else CircularProgressIndicator(color = PrimaryPurple)
             }
         }
     }
