@@ -1,5 +1,8 @@
 package com.taskpulse.app.presentation.stats
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.taskpulse.app.domain.model.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -40,7 +43,14 @@ data class StatsUiState(
 class StatsViewModel @Inject constructor(
     getAllTasksUseCase: GetAllTasksUseCase,
 ) : ViewModel() {
-    val state: StateFlow<StatsUiState> = getAllTasksUseCase().map { tasks ->
+    val state: StateFlow<StatsUiState> = combine(getAllTasksUseCase(), flow {
+        while (true) {
+            emit(java.time.LocalDateTime.now())
+            kotlinx.coroutines.delay(60000L)
+        }
+    }) { rows, now ->
+        val tasks = rows.filter { it.status == TaskStatus.COMPLETED || it.status == TaskStatus.MISSED ||
+            (it.active && it.trigger <= now) }
         val completed = tasks.count { it.status == TaskStatus.COMPLETED }
         val missed = tasks.count { it.status == TaskStatus.MISSED }
         val rate = if (tasks.isNotEmpty()) completed.toFloat() / tasks.size else 0f
@@ -76,7 +86,7 @@ fun StatsScreen(
             Text("Your Progress", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
         }
 
-        Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             // Stats cards
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatCard(
@@ -102,7 +112,7 @@ fun StatsScreen(
             // Progress bar
             Surface(shape = RoundedCornerShape(12.dp), color = SurfaceCard, border = BorderStroke(1.dp, BorderColor)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Overall Progress", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Text("All time · due and completed", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                     LinearProgressIndicator(
                         progress = { state.completionRate },
                         modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
