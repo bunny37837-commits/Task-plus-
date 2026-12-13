@@ -17,6 +17,8 @@ import javax.inject.Inject
 
 data class AddTaskUiState(
     private val suggested: LocalDateTime = LocalDateTime.now().plusMinutes(5).withSecond(0).withNano(0),
+    val history: Boolean = false,
+    val end: LocalDate? = null,
     val recurrenceDays: List<Int> = emptyList(),
     val sound: String = "default",
     val title: String = "",
@@ -36,8 +38,7 @@ data class AddTaskUiState(
 
 @HiltViewModel
 class AddTaskViewModel @Inject constructor(
-    private val createTaskUseCase: CreateTaskUseCase,
-    private val updateTaskUseCase: UpdateTaskUseCase,
+    private val actions: ReminderActions,
     private val getTaskByIdUseCase: GetTaskByIdUseCase,
     private val categoryRepository: com.taskpulse.app.domain.repository.CategoryRepository,
     private val alarmScheduler: ExactAlarmScheduler,
@@ -48,7 +49,21 @@ class AddTaskViewModel @Inject constructor(
     private val _state = MutableStateFlow(AddTaskUiState())
     val state: StateFlow<AddTaskUiState> = _state.asStateFlow()
     val uiState: StateFlow<AddTaskUiState> = state
-    private var editingTaskId: Long? = null
+    private var original: Task? = null
+    private var initialized = false
+
+    fun initialize(id: Long?, day: Long?, draft: com.taskpulse.app.ai.TaskDraft?) {
+        if (initialized) return
+        initialized = true
+        if (id != null) {
+            _state.update { it.copy(isLoading = true) }
+            loadTask(id)
+        } else if (draft != null) {
+            _state.update { it.copy(title = draft.title, date = draft.date, time = draft.time,
+                description = draft.description, recurrence = draft.recurrence, priority = draft.priority) }
+        } else if (day != null) setDate(LocalDate.ofEpochDay(day))
+    }
+    fun setEnd(v: LocalDate?) = _state.update { it.copy(end = v) }
 
     init {
         loadCategories()
@@ -64,14 +79,14 @@ class AddTaskViewModel @Inject constructor(
     private fun loadReminderDefaults() {
         viewModelScope.launch {
             appDataStore.defaultVibrateFlow.collect { defaultVibrate ->
-                if (editingTaskId == null) {
+                if (original == null) {
                     _state.update { it.copy(vibrate = defaultVibrate) }
                 }
             }
         }
         viewModelScope.launch {
             appDataStore.defaultShowOverlayFlow.collect { defaultOverlay ->
-                if (editingTaskId == null) {
+                if (original == null) {
                     _state.update { it.copy(showOverlay = defaultOverlay) }
                 }
             }
@@ -79,11 +94,15 @@ class AddTaskViewModel @Inject constructor(
     }
 
     fun loadTask(id: Long) = viewModelScope.launch {
-        val task = getTaskByIdUseCase(id) ?: return@launch
-        editingTaskId = id
+        val task = getTaskByIdUseCase(id) ?: run {
+            _state.update { it.copy(error = "Task no longer exists. Close this editor.") }
+            return@launch
+        }
+        original = task
         _state.update {
             it.copy(
-                title = task.title,
+                title = task.title, history = task.status == TaskStatus.COMPLETED,
+                isLoading = false, end = task.recurrenceEndDate,
                 description = task.description,
                 selectedCategory = task.category,
                 priority = task.priority,
@@ -133,51 +152,29 @@ class AddTaskViewModel @Inject constructor(
             }
         }
         val scheduledDt = LocalDateTime.of(firstDay, s.time)
-        if (scheduledDt.isBefore(LocalDateTime.now())) {
+        if (!s.history && s.recurrence != RecurrenceType.NONE && s.end != null && firstDay > s.end) {
+            _state.update { it.copy(error = "End date must include the first reminder") }
+            return@launch
+        }
+        if (!s.history && !scheduledDt.isAfter(LocalDateTime.now())) {
             _state.update { it.copy(error = "Please select a future date and time") }
             return@launch
         }
         _state.update { it.copy(isLoading = true, error = null) }
         try {
-            val finalTask = if (editingTaskId != null) {
-                val existing = getTaskByIdUseCase(editingTaskId!!)
-                val updatedTask = checkNotNull(existing) { "Task no longer exists" }.copy(
-                    status = TaskStatus.PENDING, completedAt = null, snoozedUntil = null,
-                    title = s.title.trim(),
-                    description = s.description.trim(),
-                    category = s.selectedCategory,
-                    priority = s.priority,
-                    scheduledDateTime = scheduledDt,
-                    recurrence = s.recurrence,
-                    recurrenceDays = s.recurrenceDays,
-                    reminderSound = s.sound,
-                    vibrate = s.vibrate,
-                    showOverlay = s.showOverlay,
-                )
-                updateTaskUseCase(updatedTask)
-                alarmScheduler.cancel(editingTaskId!!)
-                updatedTask
-            } else {
-                val task = Task(
-                    id = 0L,
-                    title = s.title.trim(),
-                    description = s.description.trim(),
-                    category = s.selectedCategory,
-                    priority = s.priority,
-                    scheduledDateTime = scheduledDt,
-                    recurrence = s.recurrence,
-                    recurrenceDays = s.recurrenceDays,
-                    reminderSound = s.sound,
-                    vibrate = s.vibrate,
-                    showOverlay = s.showOverlay,
-                )
-                val newId = createTaskUseCase(task)
-                editingTaskId = newId
-                task.copy(id = newId)
-            }
-
-            Log.i(tag, "Scheduling reminder: taskId=${finalTask.id}, when=${finalTask.scheduledDateTime}")
-            val scheduled = alarmScheduler.schedule(finalTask)
+            val old = original
+            val edited = if (s.history) checkNotNull(old).copy(title = s.title.trim(),
+                description = s.description.trim(), priority = s.priority, category = s.selectedCategory)
+            else Task(id = old?.id ?: 0, title = s.title.trim(), description = s.description.trim(),
+                priority = s.priority, category = s.selectedCategory, scheduledDateTime = scheduledDt,
+                recurrence = s.recurrence, recurrenceDays = s.recurrenceDays,
+                anchorDay = if (old != null && old.scheduledDateTime.toLocalDate() == firstDay &&
+                    old.recurrence == s.recurrence) old.anchorDay else firstDay.dayOfMonth,
+                recurrenceEndDate = if (s.recurrence == RecurrenceType.NONE) null else s.end,
+                vibrate = s.vibrate, showOverlay = s.showOverlay, reminderSound = s.sound,
+                createdAt = old?.createdAt ?: LocalDateTime.now())
+            val (saved, scheduled) = actions.save(old, edited)
+            original = saved
             if (scheduled) {
                 _state.update { it.copy(isLoading = false, saved = true) }
             } else {

@@ -34,6 +34,7 @@ import java.time.format.DateTimeFormatter
 fun AddTaskScreen(
     taskId: Long?,
     initialDay: Long? = null,
+    draft: com.taskpulse.app.ai.TaskDraft? = null,
     onBack: () -> Unit,
     onSaved: () -> Unit,
     viewModel: AddTaskViewModel = hiltViewModel(),
@@ -42,10 +43,8 @@ fun AddTaskScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(taskId, initialDay) {
-        if (taskId != null) viewModel.loadTask(taskId)
-        else initialDay?.let { viewModel.setDate(java.time.LocalDate.ofEpochDay(it)) }
-    }
+    var choosingEnd by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { viewModel.initialize(taskId, initialDay, draft) }
     LaunchedEffect(state.saved) { if (state.saved) onSaved() }
     LaunchedEffect(state.error) {
         if (state.error != null) { /* show snackbar via state */ }
@@ -109,12 +108,13 @@ fun AddTaskScreen(
                 )
             }
 
+            if (!state.history) {
             // Date & Time
             FormSection(label = "📅 Date & Time") {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     // Date Picker
                     Surface(
-                        modifier = Modifier.weight(1f).clickable { showDatePicker = true },
+                        modifier = Modifier.weight(1f).clickable { choosingEnd = false; showDatePicker = true },
                         shape = RoundedCornerShape(12.dp),
                         color = SurfaceElevated,
                         border = BorderStroke(1.dp, BorderColor),
@@ -183,6 +183,15 @@ fun AddTaskScreen(
                     }
                 }
             }
+            if (state.recurrence != RecurrenceType.NONE) {
+                Row {
+                    TextButton(onClick = { choosingEnd = true; showDatePicker = true }) {
+                        Text("Repeat until: " + (state.end?.toString() ?: "No end date"))
+                    }
+                    if (state.end != null) TextButton(onClick = { viewModel.setEnd(null) }) { Text("Clear") }
+                }
+            }
+            } else Text("Editing a completed task. Completion is preserved.", color = TextSecondary)
             // Priority
             FormSection(label = "🎯 Priority") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -242,6 +251,7 @@ fun AddTaskScreen(
                 )
             }
 
+            if (!state.history) {
             // Settings
             FormSection(label = "🔔 Reminder Settings") {
                 Surface(
@@ -257,6 +267,7 @@ fun AddTaskScreen(
                 }
             }
 
+            }
             // Error
             state.error?.let { message ->
                   Surface(
@@ -284,7 +295,7 @@ fun AddTaskScreen(
 
             // Save Button
             GradientButton(
-                text = if (taskId == null) "Set Reminder" else "Update Reminder",
+                text = if (state.history) "Save details" else if (taskId == null) "Set Reminder" else "Update Reminder",
                 onClick = viewModel::save,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !state.isLoading,
@@ -297,15 +308,15 @@ fun AddTaskScreen(
     // Date Picker Dialog
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = state.date.toEpochDay() * 86400000L
+            initialSelectedDateMillis = (if (choosingEnd) state.end ?: state.date else state.date).toEpochDay() * 86400000L
         )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let { millis ->
-                        viewModel.setDate(java.time.Instant.ofEpochMilli(millis)
-                            .atZone(java.time.ZoneOffset.UTC).toLocalDate())
+                        val day = java.time.LocalDate.ofEpochDay(millis / 86400000L)
+                        if (choosingEnd) viewModel.setEnd(day) else viewModel.setDate(day)
                     }
                     showDatePicker = false
                 }) { Text("OK", color = PrimaryPurple) }
