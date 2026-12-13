@@ -23,7 +23,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.taskpulse.app.domain.model.Priority
-import com.taskpulse.app.domain.model.Task
+import com.taskpulse.app.domain.model.*
+import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import com.taskpulse.app.presentation.ui.theme.*
 import java.time.format.DateTimeFormatter
 
@@ -101,7 +103,9 @@ fun Priority.toColor() = when (this) {
 fun TaskCard(
     task: Task,
     onComplete: () -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+    projected: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -109,24 +113,47 @@ fun TaskCard(
     val timeFormatter = DateTimeFormatter.ofPattern("h:mm a")
     val dateFormatter = DateTimeFormatter.ofPattern("MMM d")
 
+    var confirming by remember(task.revision) { mutableStateOf(false) }
+    val repeating = task.recurrence != RecurrenceType.NONE
+    val canComplete = !projected && (task.active || task.status == TaskStatus.MISSED)
+    val snackbar = LocalUndo.current
+    val scope = LocalUndoScope.current
+    fun requestDelete(only: Boolean) {
+        confirming = false
+        scope.launch {
+            val result = snackbar.showSnackbar(if (only) "Skipping this occurrence" else "Deleting " + task.title.take(30),
+                actionLabel = "Undo", duration = SnackbarDuration.Short)
+            if (result != SnackbarResult.ActionPerformed) onDelete(only)
+        }
+    }
+    if (confirming) AlertDialog(
+        onDismissRequest = { confirming = false },
+        title = { Text(if (repeating) "Remove reminder?" else "Delete task?") },
+        text = { Column {
+            Text(task.title)
+            if (repeating) TextButton(onClick = { requestDelete(true) }) { Text("Skip this occurrence only") }
+        } },
+        confirmButton = { TextButton(onClick = { requestDelete(false) }) {
+            Text(if (repeating) "Delete series" else "Delete") } },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } }
+    )
+    val latestComplete by rememberUpdatedState(onComplete)
+    val latestDelete by rememberUpdatedState({ confirming = true })
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             when (value) {
-                SwipeToDismissBoxValue.EndToStart -> {
-                    onDelete()
-                    true
-                }
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    onComplete()
-                    false
-                }
-                else -> false
+                SwipeToDismissBoxValue.EndToStart -> latestDelete()
+                SwipeToDismissBoxValue.StartToEnd -> latestComplete()
+                else -> Unit
             }
+            false
         }
     )
 
     SwipeToDismissBox(
         state = dismissState,
+        enableDismissFromStartToEnd = canComplete,
+        enableDismissFromEndToStart = !projected,
         backgroundContent = {
             val direction = dismissState.dismissDirection
             val isCompleteSwipe = direction == SwipeToDismissBoxValue.StartToEnd
@@ -191,6 +218,11 @@ fun TaskCard(
                         .weight(1f)
                         .padding(start = 14.dp, top = 14.dp, bottom = 14.dp, end = 8.dp),
                 ) {
+                    Text(if (projected) "Projected · open series" else task.status.name.lowercase().replaceFirstChar { it.uppercase() },
+                        color = TextSecondary, fontSize = 12.sp)
+                    if (task.active && task.needsAlarm && !projected) {
+                        TextButton(onClick = onRetry) { Text("Alarm pending · Retry") }
+                    }
                     task.category?.let { cat ->
                         val catColor = remember(cat.colorHex) {
                             runCatching { Color(android.graphics.Color.parseColor(cat.colorHex)) }
@@ -221,14 +253,17 @@ fun TaskCard(
                     Spacer(Modifier.height(4.dp))
 
                     Text(
-                        text = "${(task.snoozedUntil ?: task.scheduledDateTime).format(timeFormatter)} · ${(task.snoozedUntil ?: task.scheduledDateTime).format(dateFormatter)}",
+                        text = "${task.displayTime.format(timeFormatter)} · ${task.displayTime.format(dateFormatter)}",
                         fontSize = 12.sp,
                         color = TextSecondary,
                     )
                 }
 
-                IconButton(
-                    onClick = onDelete,
+                if (canComplete) IconButton(onClick = onComplete) {
+                    Icon(Icons.Default.Check, "Complete task", tint = PrimaryPurple)
+                }
+                if (!projected) IconButton(
+                    onClick = { confirming = true },
                     modifier = Modifier.padding(end = 6.dp)
                 ) {
                     Icon(
@@ -267,3 +302,6 @@ fun EmptyState(message: String, modifier: Modifier = Modifier) {
         }
     }
 }
+
+val LocalUndo = staticCompositionLocalOf<SnackbarHostState> { error("Missing undo host") }
+val LocalUndoScope = staticCompositionLocalOf<kotlinx.coroutines.CoroutineScope> { error("Missing undo scope") }
