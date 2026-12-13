@@ -1,6 +1,6 @@
 package com.taskpulse.app.domain.model
 
-import androidx.compose.ui.graphics.Color
+
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -14,6 +14,9 @@ data class Task(
     val scheduledDateTime: LocalDateTime,
     val recurrence: RecurrenceType = RecurrenceType.NONE,
     val recurrenceDays: List<Int> = emptyList(), // 1=Mon..7=Sun
+    val revision: String = java.util.UUID.randomUUID().toString(),
+    val anchorDay: Int = 0,
+    val needsAlarm: Boolean = true,
     val recurrenceEndDate: LocalDate? = null,
     val status: TaskStatus = TaskStatus.PENDING,
     val completedAt: LocalDateTime? = null,
@@ -61,7 +64,10 @@ fun Task.nextRecurringOccurrence(referenceTime: LocalDateTime = LocalDateTime.no
             RecurrenceType.DAILY -> next.plusDays(1)
             RecurrenceType.WEEKDAYS -> next.nextWeekday()
             RecurrenceType.WEEKLY -> next.plusWeeks(1)
-            RecurrenceType.MONTHLY -> next.plusMonths(1)
+            RecurrenceType.MONTHLY -> next.plusMonths(1).let {
+                val day = anchorDay.takeIf { d -> d in 1..31 } ?: scheduledDateTime.dayOfMonth
+                it.withDayOfMonth(minOf(day, it.toLocalDate().lengthOfMonth()))
+            }
             RecurrenceType.CUSTOM -> generateSequence(next.plusDays(1)) { it.plusDays(1) }
                 .first { it.dayOfWeek.value in recurrenceDays }
             RecurrenceType.NONE -> return null
@@ -82,3 +88,27 @@ private fun LocalDateTime.nextWeekday(): LocalDateTime {
     }
     return candidate
 }
+
+val Task.active get() = status == TaskStatus.PENDING || status == TaskStatus.SNOOZED
+val Task.trigger get() = snoozedUntil ?: scheduledDateTime
+val Task.displayTime get() = completedAt ?: trigger
+
+fun Task.advanceTo(next: LocalDateTime) = copy(
+    scheduledDateTime = next, status = TaskStatus.PENDING, completedAt = null,
+    anchorDay = anchorDay.takeIf { it > 0 } ?: scheduledDateTime.dayOfMonth,
+    snoozedUntil = null, revision = java.util.UUID.randomUUID().toString(), needsAlarm = true
+)
+
+fun Task.project(date: LocalDate): Task? {
+    if (displayTime.toLocalDate() == date) return this
+    if (!active || !date.isAfter(trigger.toLocalDate())) return null
+    val next = nextRecurringOccurrence(date.atStartOfDay().minusNanos(1)) ?: return null
+    return if (next.toLocalDate() == date) copy(scheduledDateTime = next, snoozedUntil = null,
+        status = TaskStatus.PENDING, needsAlarm = false) else null
+}
+
+fun Task.finished(result: TaskStatus, at: LocalDateTime? = null) = copy(
+    scheduledDateTime = trigger, snoozedUntil = null, status = result, completedAt = at,
+    revision = java.util.UUID.randomUUID().toString(), needsAlarm = false,
+    recurrence = RecurrenceType.NONE, recurrenceDays = emptyList(), recurrenceEndDate = null
+)
