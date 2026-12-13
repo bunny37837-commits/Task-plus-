@@ -1,6 +1,7 @@
 package com.taskpulse.app.overlay
 
 import androidx.compose.animation.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -91,7 +92,7 @@ fun OverlayScreen(
                 }
 
                 // Content
-                Column(modifier = Modifier.padding(20.dp)) {
+                Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {
                     Text(
                         taskTitle,
                         color = Color.White,

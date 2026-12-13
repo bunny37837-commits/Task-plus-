@@ -31,8 +31,6 @@ import com.taskpulse.app.MainActivity
 import com.taskpulse.app.R
 import com.taskpulse.app.TaskPulseApp
 import com.taskpulse.app.alert.AlertActivity
-import com.taskpulse.app.domain.usecase.CompleteTaskUseCase
-import com.taskpulse.app.domain.usecase.SnoozeTaskUseCase
 import com.taskpulse.app.worker.ExactAlarmScheduler
 import com.taskpulse.app.worker.AlarmRequestCode
 import com.taskpulse.app.worker.TaskAlarmReceiver
@@ -47,17 +45,17 @@ class OverlayService : Service() {
     private val stopReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val id = intent.getLongExtra("TASK_ID", -1)
-            waiting.remove(id)
-            if (activeId == id) dismiss(id)
+            val rev = intent.getStringExtra("REV")
+            if (waiting[id]?.getStringExtra("REV") == rev) waiting.remove(id)
+            if (activeId == id && current?.getStringExtra("REV") == rev) dismiss(id, true)
         }
     }
 
     private val tag = "OverlayService"
 
-    @Inject lateinit var completeTaskUseCase: CompleteTaskUseCase
-    @Inject lateinit var snoozeTaskUseCase: SnoozeTaskUseCase
-    @Inject lateinit var alarmScheduler: ExactAlarmScheduler
-
+    @Inject lateinit var actions: com.taskpulse.app.domain.usecase.ReminderActions
+    private var current: Intent? = null
+    private var composition: Recomposer? = null
     private lateinit var windowManager: WindowManager
     private var overlayView: ComposeView? = null
     private var autoDismissJob: Job? = null
@@ -78,13 +76,16 @@ class OverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) return START_NOT_STICKY
         val id = intent.getLongExtra("TASK_ID", -1L)
-        if (activeId == null) present(intent)
-        else if (activeId != id) waiting[id] = intent
+        if (intent.getStringExtra("REV") !in ExactAlarmScheduler.live) {
+            if (activeId == null) stopSelf()
+        } else if (activeId == null) present(intent)
+        else if (intent.getStringExtra("REV") != current?.getStringExtra("REV")) waiting[id] = intent
         return START_NOT_STICKY
     }
 
     private fun present(intent: Intent) {
         val taskId = intent.getLongExtra("TASK_ID", -1L)
+        current = intent
         activeId = taskId
         val title       = intent?.getStringExtra("TASK_TITLE") ?: "Reminder"
         val desc        = intent?.getStringExtra("TASK_DESC") ?: ""
@@ -109,7 +110,7 @@ class OverlayService : Service() {
             )
             Log.w(tag, "Triggering notification fallback after foreground start failure: taskId=$taskId")
             launchAlertFallback(taskId, title, desc)
-            stopSelf()
+            dismiss(taskId, true)
             return
         }
 
@@ -279,6 +280,7 @@ class OverlayService : Service() {
             y = 80 // slight margin from top like Truecaller
         }
 
+        val revision = current?.getStringExtra("REV") ?: return
         val view = ComposeView(this).apply {
             val lifecycleOwner = object : SavedStateRegistryOwner {
                 val lc   = LifecycleRegistry(this)
@@ -299,6 +301,7 @@ class OverlayService : Service() {
 
             val coroutineContext = AndroidUiDispatcher.CurrentThread
             val recomposer = Recomposer(coroutineContext)
+            composition = recomposer
             setParentCompositionContext(recomposer)
             serviceScope.launch(coroutineContext) {
                 recomposer.runRecomposeAndApplyChanges()
@@ -311,18 +314,18 @@ class OverlayService : Service() {
                     onSnooze  = { minutes ->
                         serviceScope.launch {
                             try {
-                                snoozeTaskUseCase(taskId, minutes)
+                                actions.snooze(taskId, revision, minutes)
                             } finally {
-                                dismiss(taskId)
+                                if (current?.getStringExtra("REV") == revision) dismiss(taskId, true)
                             }
                         }
                     },
                     onComplete = {
                         serviceScope.launch {
                             try {
-                                completeTaskUseCase(taskId)
+                                actions.complete(taskId, revision)
                             } finally {
-                                dismiss(taskId)
+                                if (current?.getStringExtra("REV") == revision) dismiss(taskId, true)
                             }
                         }
                     }
@@ -345,110 +348,11 @@ class OverlayService : Service() {
     }
 
     private fun launchAlertFallback(taskId: Long, title: String, desc: String) {
-        Log.w(tag, "Launching alert fallback: taskId=$taskId")
-        Log.w(tag, "Before fallback notification post: taskId=$taskId")
-
-        val fullScreenIntent = Intent(this, AlertActivity::class.java).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
-            )
-            putExtra("TASK_ID", taskId)
-            putExtra("TASK_TITLE", title)
-            putExtra("TASK_DESC", desc)
-        }
-
-        val requestCode = AlarmRequestCode.taskRequestCode(taskId)
-
-        val fullScreenPendingIntent = PendingIntent.getActivity(
-            this,
-            requestCode,
-            fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            fullScreenPendingIntentOptions()
-        )
-
-        val completeIntent = Intent(this, TaskAlarmReceiver::class.java).apply {
-            action = TaskAlarmReceiver.ACTION_COMPLETE
-            putExtra("TASK_ID", taskId)
-        }
-        val snoozeIntent = Intent(this, TaskAlarmReceiver::class.java).apply {
-            action = TaskAlarmReceiver.ACTION_SNOOZE
-            putExtra("TASK_ID", taskId)
-            putExtra("SNOOZE_MINUTES", TaskAlarmReceiver.DEFAULT_SNOOZE_MINUTES)
-        }
-        val dismissIntent = Intent(this, TaskAlarmReceiver::class.java).apply {
-            action = TaskAlarmReceiver.ACTION_DISMISS
-            putExtra("TASK_ID", taskId)
-        }
-
-        val completePendingIntent = PendingIntent.getBroadcast(
-            this,
-            requestCode xor 0x1A2B,
-            completeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val snoozePendingIntent = PendingIntent.getBroadcast(
-            this,
-            requestCode xor 0x2B3C,
-            snoozeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val dismissPendingIntent = PendingIntent.getBroadcast(
-            this,
-            requestCode xor 0x3C4D,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val canUseFullScreenIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            getSystemService(NotificationManager::class.java)
-                .canUseFullScreenIntent()
-                .also { allowed ->
-                    Log.i(tag, "Full-screen intent eligibility: allowed=$allowed, taskId=$taskId")
-                }
-        } else {
-            Log.i(tag, "Full-screen intent eligibility: allowed=true, taskId=$taskId, api=<34")
-            true
-        }
-
-        val notification = NotificationCompat.Builder(this, TaskPulseApp.CHANNEL_REMINDERS)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(title)
-            .setContentText(desc.ifBlank { "Task reminder" })
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(fullScreenPendingIntent)
-            .setDeleteIntent(dismissPendingIntent)
-            .setAutoCancel(true)
-            .setOngoing(false)
-            .addAction(0, "Complete", completePendingIntent)
-            .addAction(0, "Snooze ${TaskAlarmReceiver.DEFAULT_SNOOZE_MINUTES}m", snoozePendingIntent)
-            .apply {
-                if (canUseFullScreenIntent) {
-                    setFullScreenIntent(fullScreenPendingIntent, true)
-                }
-            }
-            .build()
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(requestCode, notification)
-        Log.i(
-            tag,
-            "Alert fallback notification posted: taskId=$taskId, fullScreen=$canUseFullScreenIntent"
-        )
+        val payload = current ?: return
+        TaskAlarmReceiver().postNotification(this, taskId, title, desc, true,
+            payload.getBooleanExtra("TASK_VIBRATE", true), payload.getStringExtra("TASK_SOUND") ?: "default",
+            payload.getStringExtra("REV") ?: return)
     }
-
-    private fun fullScreenPendingIntentOptions() =
-        ActivityOptions.makeBasic().apply {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                setPendingIntentCreatorBackgroundActivityStartMode(
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                )
-            }
-        }.toBundle()
 
     private fun dismiss(taskId: Long, keepNotification: Boolean = false) {
         if (activeId != taskId) return
@@ -460,7 +364,11 @@ class OverlayService : Service() {
         }
         overlayView = null
         Log.i(tag, "Service dismiss called: taskId=$taskId")
+        current?.getStringExtra("REV")?.let { ExactAlarmScheduler.live.remove(it) }
+        current = null
+        composition?.cancel()
         activeId = null
+        waiting.entries.removeAll { it.value.getStringExtra("REV") !in ExactAlarmScheduler.live }
         val next = waiting.keys.firstOrNull()?.let { waiting.remove(it) }
         if (next == null) stopSelf() else present(next)
     }
@@ -473,6 +381,10 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         unregisterReceiver(stopReceiver)
+        (waiting.values + listOfNotNull(current)).forEach { payload ->
+            payload.getStringExtra("REV")?.let { ExactAlarmScheduler.live.remove(it) }
+        }
+        composition?.cancel()
         super.onDestroy()
         stopRingtone()
         serviceScope.cancel()
