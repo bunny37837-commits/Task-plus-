@@ -28,6 +28,9 @@ fun TaskEntity.toDomain(category: Category?) = Task(
     recurrence = recurrence,
     recurrenceDays = recurrenceDays.removeSurrounding("[", "]")
         .split(",").mapNotNull { it.trim().toIntOrNull() },
+    revision = revision,
+    anchorDay = anchorDay,
+    needsAlarm = needsAlarm,
     recurrenceEndDate = recurrenceEndDate,
     status = status,
     completedAt = completedAt,
@@ -47,6 +50,9 @@ fun Task.toEntity() = TaskEntity(
     scheduledDateTime = scheduledDateTime,
     recurrence = recurrence,
     recurrenceDays = "[${recurrenceDays.joinToString(",")}]",
+    revision = revision,
+    anchorDay = anchorDay,
+    needsAlarm = needsAlarm,
     recurrenceEndDate = recurrenceEndDate,
     status = status,
     completedAt = completedAt,
@@ -98,31 +104,11 @@ class TaskRepositoryImpl @Inject constructor(
     override suspend fun getTaskById(id: Long): Task? =
         taskDao.getTaskById(id)?.let { it.toDomain(resolveCategory(it.categoryId)) }
 
-    override suspend fun markMissed(task: Task) = taskDao.markMissed(task.id,
-        (task.snoozedUntil ?: task.scheduledDateTime).format(dtFormatter)) == 1
-
-    override suspend fun advance(task: Task, history: Task) =
-        taskDao.advance(task.toEntity(), history.toEntity())
-
-    override suspend fun insertTask(task: Task): Long = taskDao.insertTask(task.toEntity())
-
-    override suspend fun updateTask(task: Task) = taskDao.updateTask(task.toEntity())
-
-    override suspend fun deleteTask(task: Task) = taskDao.deleteTask(task.toEntity())
-
-    override suspend fun completeTask(id: Long, completedAt: LocalDateTime) {
-        val now = LocalDateTime.now().format(dtFormatter)
-        taskDao.completeTask(id, completedAt.format(dtFormatter), now)
-    }
-
-    override suspend fun snoozeTask(id: Long, snoozedUntil: LocalDateTime) {
-        val now = LocalDateTime.now().format(dtFormatter)
-        taskDao.snoozeTask(id, snoozedUntil.format(dtFormatter), now)
-    }
-
-    override suspend fun updateStatus(id: Long, status: TaskStatus) {
-        taskDao.updateStatus(id, status.name, LocalDateTime.now().format(dtFormatter))
-    }
+    override suspend fun insertTask(task: Task) = taskDao.insertTask(task.toEntity())
+    override suspend fun replace(old: Task, next: Task?, history: List<Task>) =
+        taskDao.replaceCurrent(old.id, old.revision, next?.toEntity(), history.map { it.toEntity() })
+    override suspend fun alarmState(task: Task, missing: Boolean) =
+        taskDao.setMissing(task.id, task.revision, missing)
 
     override fun getPendingTasksForReschedule(): Flow<List<Task>> =
         taskDao.getPendingTasksForReschedule(LocalDateTime.now().format(dtFormatter)).map { list ->
