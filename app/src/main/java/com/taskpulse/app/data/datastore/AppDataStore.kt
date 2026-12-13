@@ -41,7 +41,7 @@ class AppDataStore @Inject constructor(
     }
 
     val autoRescheduleMissedFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[AUTO_RESCHEDULE_MISSED] ?: false
+        prefs[AUTO_RESCHEDULE_MISSED] ?: true
     }
 
     val darkThemeFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
