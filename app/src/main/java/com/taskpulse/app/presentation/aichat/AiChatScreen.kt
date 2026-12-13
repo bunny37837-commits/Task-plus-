@@ -66,6 +66,14 @@ fun AiChatScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    var editing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (editing && state.draft != null) {
+        androidx.activity.compose.BackHandler { editing = false }
+        com.taskpulse.app.presentation.addtask.AddTaskScreen(taskId = null, draft = state.draft,
+            viewModel = hiltViewModel(key = "draft-" + state.draft.hashCode()),
+            onBack = { editing = false }, onSaved = { viewModel.clearDraft(); onBack() })
+        return
+    }
     var isListening by remember { mutableStateOf(false) }
 
     val latestSetMessage by rememberUpdatedState(newValue = viewModel::setMessage)
@@ -211,7 +219,7 @@ fun AiChatScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                "Tell me naturally, e.g. 'Remind me to pay rent every month on 1/4 at 9am high priority'",
+                "Tell me naturally, e.g. 'Remind me to pay rent tomorrow at 9am high priority'",
                 style = MaterialTheme.typography.bodyMedium
             )
 
@@ -225,7 +233,7 @@ fun AiChatScreen(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = viewModel::parseMessage, enabled = !state.isLoading) {
-                    Text("Parse with AI")
+                    Text("Parse reminder")
                 }
 
                 IconButton(onClick = ::startVoiceInput, enabled = !state.isLoading && !isListening) {
@@ -271,8 +279,8 @@ fun AiChatScreen(
                         Text("Priority: ${draft.priority.label}")
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = viewModel::createTask, enabled = !state.isLoading) {
-                                Text("Create Task")
+                            Button(onClick = { editing = true }, enabled = !state.isLoading) {
+                                Text("Review & edit")
                             }
                             TextButton(onClick = {
                                 viewModel.setMessage("")

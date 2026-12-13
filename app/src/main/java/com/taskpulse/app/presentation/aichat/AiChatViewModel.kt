@@ -7,7 +7,6 @@ import com.taskpulse.app.ai.AiConfigurationException
 import com.taskpulse.app.ai.AiTaskParser
 import com.taskpulse.app.ai.TaskDraft
 import com.taskpulse.app.domain.model.Task
-import com.taskpulse.app.domain.usecase.CreateTaskUseCase
 import com.taskpulse.app.worker.ExactAlarmScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,10 +27,7 @@ data class AiChatUiState(
 
 @HiltViewModel
 class AiChatViewModel @Inject constructor(
-    private val preferences: com.taskpulse.app.data.datastore.AppDataStore,
     private val parser: AiTaskParser,
-    private val createTaskUseCase: CreateTaskUseCase,
-    private val alarmScheduler: ExactAlarmScheduler,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AiChatUiState())
@@ -63,8 +59,8 @@ class AiChatViewModel @Inject constructor(
                     it.copy(
                         isLoading = false,
                         draft = draft,
-                        feedback = if (draft.localFallback) "Gemini unavailable. Local estimate only. Check the date and time."
-                            else "Review the task and tap Create.",
+                        feedback = if (draft.localFallback) (draft.notice ?: "Using local scheduling.") + " Review the draft."
+                            else "Review and edit before saving.",
                     )
                 }
             }
@@ -83,41 +79,4 @@ class AiChatViewModel @Inject constructor(
         _uiState.update { it.copy(draft = null, error = null, feedback = null) }
     }
 
-    fun createTask() = viewModelScope.launch {
-        val draft = _uiState.value.draft ?: return@launch
-        val schedule = LocalDateTime.of(draft.date, draft.time)
-        if (!schedule.isAfter(LocalDateTime.now())) {
-            _uiState.update { it.copy(error = "Parsed time is in the past. Edit message with a future time.") }
-            return@launch
-        }
-
-        _uiState.update { it.copy(isLoading = true, error = null, feedback = null) }
-
-        runCatching {
-            val task = Task(
-                title = draft.title, description = draft.description,
-                scheduledDateTime = schedule, priority = draft.priority,
-                recurrence = draft.recurrence,
-                vibrate = preferences.defaultVibrateFlow.first(),
-                showOverlay = preferences.defaultShowOverlayFlow.first()
-            )
-            val finalTask = task.copy(id = createTaskUseCase(task))
-            alarmScheduler.schedule(finalTask)
-        }.onSuccess { scheduled ->
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    feedback = if (scheduled) {
-                        "Task created and reminder scheduled."
-                    } else {
-                        "Task created, but the reminder could not be scheduled. Enable Alarms & reminders in Android Settings."
-                    },
-                    draft = null,
-                    message = "",
-                )
-            }
-        }.onFailure { e ->
-            _uiState.update { it.copy(isLoading = false, error = "Failed: ${e.message}") }
-        }
-    }
 }
