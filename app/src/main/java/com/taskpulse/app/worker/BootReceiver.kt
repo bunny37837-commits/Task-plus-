@@ -14,6 +14,9 @@ class BootReceiver : BroadcastReceiver() {
         Log.i(tag, "Boot receiver fired: action=${intent.action}")
         if (intent.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED ||
             intent.action == Intent.ACTION_BOOT_COMPLETED ||
+            intent.action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            intent.action == Intent.ACTION_TIME_CHANGED ||
+            intent.action == Intent.ACTION_TIMEZONE_CHANGED ||
             intent.action == "android.intent.action.QUICKBOOT_POWERON" ||
             intent.action == "com.miui.intent.action.BOOT_COMPLETED"
         ) {

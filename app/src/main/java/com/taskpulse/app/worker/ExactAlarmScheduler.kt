@@ -18,7 +18,7 @@ import javax.inject.Singleton
 class ExactAlarmScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
     private val alarmManager: AlarmManager,
-) {
+) : com.taskpulse.app.domain.usecase.AlarmPort {
     private val TAG = "ExactAlarmScheduler"
 
     fun hasExactAlarmPermission(): Boolean {
@@ -37,7 +37,7 @@ class ExactAlarmScheduler @Inject constructor(
         }
     }
 
-    fun scheduleOrReport(task: Task): Boolean {
+    override fun scheduleOrReport(task: Task): Boolean {
         if (schedule(task)) return true
         requestRecovery()
         android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -55,7 +55,7 @@ class ExactAlarmScheduler @Inject constructor(
         )
     }
 
-    fun schedule(task: Task): Boolean {
+    override fun schedule(task: Task): Boolean {
         if (!hasExactAlarmPermission()) {
             Log.w(TAG, "No exact alarm permission for task ${task.id}")
             return false
@@ -78,7 +78,7 @@ class ExactAlarmScheduler @Inject constructor(
             val intent = Intent(context, TaskAlarmReceiver::class.java).apply {
                 action = "com.taskpulse.TASK_ALARM"
                 putExtra("TASK_ID", task.id)
-                putExtra("TASK_TITLE", task.title)
+                putExtra("REV", task.revision)
                 putExtra("TASK_SOUND", task.reminderSound)
                 putExtra("TASK_DESC", task.description)
                 putExtra("TASK_SHOW_OVERLAY", task.showOverlay)
@@ -92,7 +92,10 @@ class ExactAlarmScheduler @Inject constructor(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-            val alarmInfo = AlarmManager.AlarmClockInfo(triggerTime, pendingIntent)
+            val details = PendingIntent.getActivity(context, taskRequestCode(task.id),
+                Intent(context, com.taskpulse.app.MainActivity::class.java).putExtra("DETAIL", task.id),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val alarmInfo = AlarmManager.AlarmClockInfo(triggerTime, details)
             alarmManager.setAlarmClock(alarmInfo, pendingIntent)
 
             Log.i(TAG, "Alarm scheduled successfully: taskId=${task.id}, triggerAt=$triggerTime")
@@ -103,7 +106,20 @@ class ExactAlarmScheduler @Inject constructor(
         }
     }
 
-    fun cancel(taskId: Long) {
+    override fun isShowing(task: Task) = task.revision in live
+    companion object {
+        val live = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        fun retire(context: Context, id: Long, rev: String) {
+            live.remove(rev)
+            context.getSystemService(android.app.NotificationManager::class.java).cancel(taskRequestCode(id))
+            context.sendBroadcast(Intent("com.taskpulse.STOP_ALERT").setPackage(context.packageName)
+                .putExtra("TASK_ID", id).putExtra("REV", rev))
+        }
+    }
+
+    override fun cancel(task: Task) {
+        val taskId = task.id
+        retire(context, taskId, task.revision)
         try {
             val intent = Intent(context, TaskAlarmReceiver::class.java).apply {
                 action = "com.taskpulse.TASK_ALARM"

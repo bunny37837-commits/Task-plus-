@@ -14,8 +14,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.taskpulse.app.TaskPulseApp
 import com.taskpulse.app.alert.AlertActivity
-import com.taskpulse.app.domain.usecase.CompleteTaskUseCase
-import com.taskpulse.app.domain.usecase.SnoozeTaskUseCase
 import com.taskpulse.app.overlay.OverlayService
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -29,87 +27,45 @@ class TaskAlarmReceiver : BroadcastReceiver() {
     private val tag = "TaskAlarmReceiver"
 
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.action) {
-            ACTION_COMPLETE -> handleCompleteAction(context, intent)
-            ACTION_SNOOZE -> handleSnoozeAction(context, intent)
-            ACTION_DISMISS -> handleDismissAction(context, intent)
-            ACTION_TASK_ALARM -> handleAlarm(context, intent)
-            else -> Log.w(tag, "Ignoring unexpected action: action=${intent.action}")
-        }
-    }
-
-    private fun handleAlarm(context: Context, intent: Intent) {
-        val taskId = intent.getLongExtra("TASK_ID", -1L)
-        if (taskId == -1L) {
-            Log.e(tag, "Ignoring alarm with missing taskId")
-            return
-        }
-
-        val title = intent.getStringExtra("TASK_TITLE") ?: "Reminder"
-        val desc = intent.getStringExtra("TASK_DESC") ?: ""
-        val showOverlay = intent.getBooleanExtra("TASK_SHOW_OVERLAY", true)
-        val vibrate = intent.getBooleanExtra("TASK_VIBRATE", true)
-        val sound = intent.getStringExtra("TASK_SOUND") ?: "default"
-        val canDrawOverlays = Settings.canDrawOverlays(context)
-
-        Log.i(
-            tag,
-            "Receiver fired: taskId=$taskId, showOverlay=$showOverlay, vibrate=$vibrate, " +
-                "canDrawOverlays=$canDrawOverlays"
-        )
-
-        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TaskPulse:AlarmWakeLock")
-
-        wakeLock.acquire(10_000L)
-
-        try {
-            if (showOverlay && canDrawOverlays) {
-                val serviceIntent = Intent(context, OverlayService::class.java).apply {
-                    putExtra("TASK_ID", taskId)
-                    putExtra("TASK_TITLE", title)
-                    putExtra("TASK_DESC", desc)
-                    putExtra("TASK_SHOW_OVERLAY", true)
-                    putExtra("TASK_VIBRATE", vibrate)
-                    putExtra("TASK_SOUND", sound)
-                }
-
-                try {
-                    Log.i(tag, "Starting overlay service: taskId=$taskId")
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        context.startForegroundService(serviceIntent)
-                    } else {
-                        context.startService(serviceIntent)
+        val id = intent.getLongExtra("TASK_ID", -1)
+        val rev = intent.getStringExtra("REV") ?: return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val actions = EntryPointAccessors.fromApplication(context.applicationContext,
+                    TaskAlarmReceiverEntryPoint::class.java).actions()
+                when (intent.action) {
+                    ACTION_COMPLETE -> actions.complete(id, rev)
+                    ACTION_SNOOZE -> actions.snooze(id, rev, intent.getIntExtra("SNOOZE_MINUTES", 10))
+                    ACTION_DISMISS -> actions.deliver(id, rev) { ExactAlarmScheduler.retire(context, id, rev) }
+                    ACTION_TASK_ALARM -> actions.deliver(id, rev) { task ->
+                        val overlay = task.showOverlay && Settings.canDrawOverlays(context)
+                        val locked = context.getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
+                            !context.getSystemService(PowerManager::class.java).isInteractive
+                        val service = Intent(context, OverlayService::class.java).apply {
+                            putExtra("TASK_ID", id)
+                            putExtra("REV", rev)
+                            putExtra("TASK_TITLE", task.title)
+                            putExtra("TASK_DESC", task.description)
+                            putExtra("TASK_SOUND", task.reminderSound)
+                            putExtra("TASK_VIBRATE", task.vibrate)
+                        }
+                        val started = overlay && !locked && runCatching {
+                            ExactAlarmScheduler.live.add(rev)
+                            context.startForegroundService(service) != null
+                        }.getOrDefault(false)
+                        if (!started) ExactAlarmScheduler.live.remove(rev)
+                        postNotification(context, id, task.title, task.description, task.showOverlay && !started,
+                            task.vibrate, task.reminderSound, rev, started)
                     }
-                    val needsFullScreenAssist = !pm.isInteractive || keyguardManager.isKeyguardLocked
-                    Log.i(tag, "Overlay service start request sent: taskId=$taskId")
-                    postNotification(
-                        context = context,
-                        taskId = taskId,
-                        title = title,
-                        desc = desc,
-                        fullScreen = needsFullScreenAssist,
-                        vibrate = vibrate, sound = sound, overlayActive = true,
-                    )
-                } catch (e: Exception) {
-                    Log.e(tag, "Overlay service start failed, using full-screen fallback: taskId=$taskId", e)
-                    postNotification(context, taskId, title, desc, fullScreen = true, vibrate = vibrate, sound = sound)
                 }
-            } else {
-                Log.w(
-                    tag,
-                    "Overlay unavailable, using full-screen fallback: taskId=$taskId, " +
-                        "showOverlay=$showOverlay, canDrawOverlays=$canDrawOverlays"
-                )
-                postNotification(context, taskId, title, desc, fullScreen = true, vibrate = vibrate, sound = sound)
-            }
-        } finally {
-            if (wakeLock.isHeld) wakeLock.release()
+            } catch (e: Exception) {
+                Log.e(tag, "Reminder delivery failed", e)
+            } finally { pending.finish() }
         }
     }
 
-    private fun postNotification(
+    fun postNotification(
         context: Context,
         taskId: Long,
         title: String,
@@ -117,6 +73,7 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         fullScreen: Boolean,
         vibrate: Boolean,
         sound: String,
+        rev: String,
         overlayActive: Boolean = false,
     ) {
         val canUseFullScreenIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -138,6 +95,8 @@ class TaskAlarmReceiver : BroadcastReceiver() {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
             )
+            data = android.net.Uri.parse("taskpulse://alert/$taskId/$rev")
+            putExtra("REV", rev)
             putExtra("TASK_ID", taskId)
             putExtra("TASK_TITLE", title)
             putExtra("TASK_DESC", desc)
@@ -153,16 +112,22 @@ class TaskAlarmReceiver : BroadcastReceiver() {
 
         val completeIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
             action = ACTION_COMPLETE
+            data = android.net.Uri.parse("taskpulse://alert/$taskId/$rev")
+            putExtra("REV", rev)
             putExtra("TASK_ID", taskId)
         }
         val snoozeIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
             action = ACTION_SNOOZE
+            data = android.net.Uri.parse("taskpulse://alert/$taskId/$rev")
+            putExtra("REV", rev)
             putExtra("TASK_ID", taskId)
             putExtra("SNOOZE_MINUTES", DEFAULT_SNOOZE_MINUTES)
         }
 
         val dismissIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
             action = ACTION_DISMISS
+            data = android.net.Uri.parse("taskpulse://alert/$taskId/$rev")
+            putExtra("REV", rev)
             putExtra("TASK_ID", taskId)
         }
 
@@ -233,65 +198,6 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         nm.notify(requestCode, builder.build())
     }
 
-    private fun handleCompleteAction(context: Context, intent: Intent) {
-        val taskId = intent.getLongExtra("TASK_ID", -1L)
-        if (taskId <= 0L) return
-
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val entryPoint = EntryPointAccessors.fromApplication(
-                    context.applicationContext,
-                    TaskAlarmReceiverEntryPoint::class.java
-                )
-                entryPoint.completeTaskUseCase().invoke(taskId)
-                cancelNotification(context, taskId)
-                Log.i(tag, "Notification action complete: taskId=$taskId")
-            } catch (e: Exception) {
-                Log.e(tag, "Failed to complete task from notification action: taskId=$taskId", e)
-            } finally {
-                pendingResult.finish()
-            }
-        }
-    }
-
-    private fun handleSnoozeAction(context: Context, intent: Intent) {
-        val taskId = intent.getLongExtra("TASK_ID", -1L)
-        if (taskId <= 0L) return
-        val minutes = intent.getIntExtra("SNOOZE_MINUTES", DEFAULT_SNOOZE_MINUTES).coerceAtLeast(1)
-
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val entryPoint = EntryPointAccessors.fromApplication(
-                    context.applicationContext,
-                    TaskAlarmReceiverEntryPoint::class.java
-                )
-                entryPoint.snoozeTaskUseCase().invoke(taskId, minutes)
-                cancelNotification(context, taskId)
-                Log.i(tag, "Notification action snooze: taskId=$taskId, minutes=$minutes")
-            } catch (e: Exception) {
-                Log.e(tag, "Failed to snooze task from notification action: taskId=$taskId", e)
-            } finally {
-                pendingResult.finish()
-            }
-        }
-    }
-
-    private fun handleDismissAction(context: Context, intent: Intent) {
-        val taskId = intent.getLongExtra("TASK_ID", -1L)
-        if (taskId <= 0L) return
-        cancelNotification(context, taskId)
-        Log.i(tag, "Notification dismissed: taskId=$taskId")
-    }
-
-    private fun cancelNotification(context: Context, taskId: Long) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(taskRequestCode(taskId))
-        context.sendBroadcast(Intent("com.taskpulse.STOP_ALERT").setPackage(context.packageName)
-            .putExtra("TASK_ID", taskId))
-    }
-
     private fun fullScreenPendingIntentOptions() =
         ActivityOptions.makeBasic().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -304,8 +210,7 @@ class TaskAlarmReceiver : BroadcastReceiver() {
     @EntryPoint
     @InstallIn(SingletonComponent::class)
     interface TaskAlarmReceiverEntryPoint {
-        fun completeTaskUseCase(): CompleteTaskUseCase
-        fun snoozeTaskUseCase(): SnoozeTaskUseCase
+        fun actions(): com.taskpulse.app.domain.usecase.ReminderActions
     }
 
     companion object {

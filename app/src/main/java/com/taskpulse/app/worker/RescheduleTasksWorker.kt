@@ -16,13 +16,14 @@ class RescheduleTasksWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val getPendingTasksUseCase: GetPendingTasksUseCase,
+    private val actions: com.taskpulse.app.domain.usecase.ReminderActions,
     private val alarmScheduler: ExactAlarmScheduler,
 ) : CoroutineWorker(context, params) {
     private val tag = "RescheduleTasksWorker"
 
     override suspend fun doWork(): Result {
         return try {
-            if (!alarmScheduler.hasExactAlarmPermission()) return Result.success()
+
             val now = LocalDateTime.now()
             val tasks = getPendingTasksUseCase().first() // ✅ sirf ek baar read
             val futureTasks = tasks.filter {
@@ -33,7 +34,7 @@ class RescheduleTasksWorker @AssistedInject constructor(
                 tag,
                 "Reschedule started: totalPending=${tasks.size}, futurePending=${futureTasks.size}"
             )
-            if (futureTasks.map { alarmScheduler.schedule(it) }.any { !it }) return Result.retry()
+            if (futureTasks.map { actions.retry(it, false) }.any { !it }) return if (alarmScheduler.hasExactAlarmPermission()) Result.retry() else Result.success()
             Log.i(tag, "Reschedule finished: rescheduled=${futureTasks.size}")
             Result.success()
         } catch (e: Exception) {

@@ -9,7 +9,7 @@ import com.taskpulse.app.data.datastore.AppDataStore
 import com.taskpulse.app.domain.model.TaskStatus
 import com.taskpulse.app.domain.model.nextRecurringOccurrence
 import com.taskpulse.app.domain.usecase.GetAllTasksUseCase
-import com.taskpulse.app.domain.usecase.UpdateTaskUseCase
+import com.taskpulse.app.domain.usecase.ReminderActions
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.time.LocalDateTime
@@ -20,8 +20,7 @@ class MissedTasksWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val getAllTasksUseCase: GetAllTasksUseCase,
-    private val repo: com.taskpulse.app.domain.repository.TaskRepository,
-    private val alarmScheduler: ExactAlarmScheduler,
+    private val actions: ReminderActions,
     private val appDataStore: AppDataStore,
 ) : CoroutineWorker(context, params) {
     private val tag = "MissedTasksWorker"
@@ -40,35 +39,7 @@ class MissedTasksWorker @AssistedInject constructor(
                 !triggerAt.isAfter(overdueCutoff)
             }
 
-            var failed = false
-            var markedMissed = 0
-            var rescheduled = 0
-
-            overdue.forEach { task ->
-                val nextOccurrence = if (autoReschedule) task.nextRecurringOccurrence(now) else null
-                if (nextOccurrence != null) {
-                    val updated = task.copy(
-                        scheduledDateTime = nextOccurrence,
-                        snoozedUntil = null,
-                        status = TaskStatus.PENDING,
-                        completedAt = null,
-                    )
-                    if (!repo.advance(updated, task.copy(status = TaskStatus.MISSED))) return@forEach
-                    alarmScheduler.cancel(task.id)
-                    if (!alarmScheduler.schedule(updated)) failed = true
-                    rescheduled++
-                } else {
-                    if (!repo.markMissed(task)) return@forEach
-                    alarmScheduler.cancel(task.id)
-                    markedMissed++
-                }
-            }
-
-            Log.i(
-                tag,
-                "Missed task scan complete: overdue=${overdue.size}, markedMissed=$markedMissed, rescheduled=$rescheduled, autoReschedule=$autoReschedule"
-            )
-            if (failed) alarmScheduler.requestRecovery()
+            overdue.forEach { actions.miss(it, overdueCutoff, autoReschedule) }
             Result.success()
         } catch (e: Exception) {
             Log.e(tag, "Missed task scan failed", e)
