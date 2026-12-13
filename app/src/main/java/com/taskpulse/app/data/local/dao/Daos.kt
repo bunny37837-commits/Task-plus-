@@ -10,22 +10,22 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TaskDao {
-    @Query("SELECT * FROM tasks ORDER BY scheduledDateTime ASC")
+    @Query("SELECT * FROM tasks ORDER BY COALESCE(completedAt, snoozedUntil, scheduledDateTime) ASC, id")
     fun getAllTasks(): Flow<List<TaskEntity>>
 
     @Query(
         "SELECT * FROM tasks " +
-            "WHERE COALESCE(snoozedUntil, scheduledDateTime) >= :start " +
-            "AND COALESCE(snoozedUntil, scheduledDateTime) < :end " +
-            "ORDER BY scheduledDateTime ASC"
+            "WHERE COALESCE(completedAt, snoozedUntil, scheduledDateTime) >= :start " +
+            "AND COALESCE(completedAt, snoozedUntil, scheduledDateTime) < :end " +
+            "ORDER BY COALESCE(completedAt, snoozedUntil, scheduledDateTime) ASC, id"
     )
     fun getTasksForDate(start: String, end: String): Flow<List<TaskEntity>>
 
     @Query(
         "SELECT * FROM tasks " +
-            "WHERE COALESCE(snoozedUntil, scheduledDateTime) >= :now " +
+            "WHERE COALESCE(completedAt, snoozedUntil, scheduledDateTime) >= :now " +
             "AND status IN ('PENDING', 'SNOOZED') " +
-            "ORDER BY COALESCE(snoozedUntil, scheduledDateTime) ASC"
+            "ORDER BY COALESCE(completedAt, snoozedUntil, scheduledDateTime) ASC"
     )
     fun getUpcomingTasks(now: String): Flow<List<TaskEntity>>
 
@@ -38,17 +38,15 @@ interface TaskDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTask(task: TaskEntity): Long
 
-    @Query("UPDATE tasks SET status = 'MISSED', snoozedUntil = NULL WHERE id = :id AND status IN ('PENDING','SNOOZED') AND COALESCE(snoozedUntil, scheduledDateTime) = :trigger")
-    suspend fun markMissed(id: Long, trigger: String): Int
+    @Query("UPDATE tasks SET needsAlarm = :missing WHERE id = :id AND revision = :revision AND needsAlarm != :missing")
+    suspend fun setMissing(id: Long, revision: String, missing: Boolean)
 
     @Transaction
-    suspend fun advance(task: TaskEntity, history: TaskEntity): Boolean {
-        val current = getTaskById(task.id) ?: return false
-        if (current.scheduledDateTime != history.scheduledDateTime ||
-            current.status == TaskStatus.COMPLETED || current.snoozedUntil != history.snoozedUntil) return false
-        insertTask(history.copy(id = 0, recurrence = com.taskpulse.app.domain.model.RecurrenceType.NONE,
-            recurrenceDays = "[]", recurrenceEndDate = null, snoozedUntil = null))
-        updateTask(task)
+    suspend fun replaceCurrent(id: Long, revision: String, next: TaskEntity?, history: List<TaskEntity>): Boolean {
+        val current = getTaskById(id) ?: return false
+        if (current.revision != revision) return false
+        if (next == null) deleteTask(current) else updateTask(next)
+        history.forEach { insertTask(it) }
         return true
     }
 
@@ -58,23 +56,10 @@ interface TaskDao {
     @Delete
     suspend fun deleteTask(task: TaskEntity)
 
-    @Query("UPDATE tasks SET status = 'COMPLETED', snoozedUntil = NULL, completedAt = :completedAt, updatedAt = :now WHERE id = :id")
-    suspend fun completeTask(id: Long, completedAt: String, now: String)
-
-    @Query(
-        "UPDATE tasks " +
-            "SET status = 'SNOOZED', snoozedUntil = :until, updatedAt = :now " +
-            "WHERE id = :id"
-    )
-    suspend fun snoozeTask(id: Long, until: String, now: String)
-
-    @Query("UPDATE tasks SET status = :status, updatedAt = :now WHERE id = :id")
-    suspend fun updateStatus(id: Long, status: String, now: String)
-
     @Query(
         "SELECT * FROM tasks " +
             "WHERE status IN ('PENDING', 'SNOOZED') " +
-            "AND COALESCE(snoozedUntil, scheduledDateTime) > :now"
+            "AND COALESCE(completedAt, snoozedUntil, scheduledDateTime) > :now"
     )
     fun getPendingTasksForReschedule(now: String): Flow<List<TaskEntity>>
 }
