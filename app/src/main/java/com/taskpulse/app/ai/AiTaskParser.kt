@@ -6,6 +6,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 data class TaskDraft(
+    val notice: String? = null,
     val localFallback: Boolean = false,
     val title: String,
     val description: String = "",

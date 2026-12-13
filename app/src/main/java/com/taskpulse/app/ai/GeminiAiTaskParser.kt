@@ -26,26 +26,47 @@ class GeminiAiTaskParser @Inject constructor(
     override suspend fun parse(message: String): Result<TaskDraft> {
         val manualKey = appDataStore.getGeminiApiKey()
         val apiKey = if (manualKey.isNotBlank()) manualKey else BuildConfig.GEMINI_API_KEY
-        if (apiKey.isBlank()) {
-            return Result.failure(
-                AiConfigurationException("Gemini API key is missing. Open Settings → AI (Gemini), paste your key, then try again.")
+        if (apiKey.isBlank()) return fallback.parse(message)
+        return try {
+            val parsed = parseDraftJson(requestGemini(message, apiKey))
+            Result.success(parsed)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            val reason = (e as? AiConfigurationException)?.message ?: "Gemini did not return a usable draft."
+            fallback.parse(message).fold(
+                { Result.success(it.copy(notice = reason)) },
+                { Result.failure(IllegalArgumentException("$reason ${it.message}")) }
             )
-        }
-
-        return runCatching {
-            val json = requestGemini(message, apiKey)
-            parseDraftJson(json)
-        }.recoverCatching {
-            fallback.parse(message).getOrThrow().copy(localFallback = true)
         }
     }
 
+    private val api = "https://generativelanguage.googleapis.com/v1beta"
+    private fun connection(url: String, key: String) = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10000
+        readTimeout = 15000
+        setRequestProperty("x-goog-api-key", key)
+    }
+    private fun response(c: HttpURLConnection): JSONObject = try {
+        val code = c.responseCode
+        if (code !in 200..299) throw AiConfigurationException("Gemini request failed (HTTP $code).")
+        JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+    } finally { c.disconnect() }
+
+    private fun selectModel(key: String): String {
+        val models = response(connection("$api/models?pageSize=1000", key)).getJSONArray("models")
+        return (0 until models.length()).map { models.getJSONObject(it) }
+            .filter { it.optJSONArray("supportedGenerationMethods")?.toString()?.contains("generateContent") == true }
+            .map { it.getString("name") }
+            .filter { it.matches(Regex("models/gemini-[0-9.]+-flash(-lite)?")) }
+            .maxByOrNull { it.substringAfter("gemini-").substringBefore("-").toDoubleOrNull() ?: 0.0 }
+            ?: throw AiConfigurationException("No compatible Gemini Flash model available.")
+    }
+
     private suspend fun requestGemini(message: String, apiKey: String): String = withContext(Dispatchers.IO) {
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$apiKey"
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        val model = selectModel(apiKey)
+        val connection = connection("$api/$model:generateContent", apiKey).apply {
             requestMethod = "POST"
-            connectTimeout = 15_000
-            readTimeout = 20_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
         }
@@ -60,7 +81,7 @@ class GeminiAiTaskParser @Inject constructor(
             - time format: HH:mm (24-hour)
             - recurrence: NONE, DAILY, WEEKDAYS, WEEKLY, MONTHLY
             - priority: LOW, MEDIUM, HIGH, CRITICAL
-            - If missing info, infer sensible defaults near future.
+            - If date or time is invalid or time is missing, return an empty JSON object.
             - Return JSON only, no markdown.
 
             User message:
@@ -79,14 +100,7 @@ class GeminiAiTaskParser @Inject constructor(
 
         OutputStreamWriter(connection.outputStream).use { it.write(body.toString()) }
 
-        val status = connection.responseCode
-        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-        val raw = BufferedReader(stream.reader()).readText()
-        if (status !in 200..299) {
-            error("Gemini error $status: $raw")
-        }
-
-        val root = JSONObject(raw)
+        val root = response(connection)
         val text = root
             .optJSONArray("candidates")
             ?.optJSONObject(0)
@@ -104,14 +118,10 @@ class GeminiAiTaskParser @Inject constructor(
         val json = JSONObject(jsonText)
         val title = json.optString("title").ifBlank { "Reminder" }
         val description = json.optString("description")
-        val date = json.optString("date").takeIf { it.isNotBlank() }?.let(LocalDate::parse) ?: LocalDate.now()
-        val time = json.optString("time").takeIf { it.isNotBlank() }?.let(LocalTime::parse)
-            ?: LocalTime.now().plusMinutes(5).withSecond(0).withNano(0)
-
-        val recurrence = runCatching {
-            RecurrenceType.valueOf(json.optString("recurrence", "NONE").uppercase())
-        }.getOrDefault(RecurrenceType.NONE)
-
+        val date = LocalDate.parse(json.getString("date"))
+        val time = LocalTime.parse(json.getString("time"))
+        val recurrence = RecurrenceType.valueOf(json.optString("recurrence", "NONE").uppercase())
+        require(recurrence != RecurrenceType.CUSTOM)
         val priority = runCatching {
             Priority.valueOf(json.optString("priority", "MEDIUM").uppercase())
         }.getOrDefault(Priority.MEDIUM)

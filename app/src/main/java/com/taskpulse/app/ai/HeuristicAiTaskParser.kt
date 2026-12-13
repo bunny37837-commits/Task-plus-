@@ -1,100 +1,96 @@
 package com.taskpulse.app.ai
 
-import com.taskpulse.app.domain.model.Priority
-import com.taskpulse.app.domain.model.RecurrenceType
-import java.time.LocalDate
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import com.taskpulse.app.domain.model.*
+import java.time.*
+import java.time.temporal.TemporalAdjusters
 import javax.inject.Inject
 
 class HeuristicAiTaskParser @Inject constructor() : AiTaskParser {
+    override suspend fun parse(message: String) = runCatching { parseAt(message, LocalDateTime.now()) }
 
-    override suspend fun parse(message: String): Result<TaskDraft> = runCatching {
-        val raw = message.trim()
-        require(raw.isNotBlank()) { "Please type what you want to be reminded about." }
-
-        val lower = raw.lowercase(Locale.getDefault())
-        val timestamp = java.time.LocalDateTime.now()
-        val now = timestamp.toLocalDate()
-
-        val date = when {
-            "day after tomorrow" in lower -> now.plusDays(2)
-            "tomorrow" in lower -> now.plusDays(1)
-            else -> parseDate(lower) ?: now
+    fun parseAt(message: String, now: LocalDateTime): TaskDraft {
+        var text = message.trim().replace(Regex("""(?i)^(remind me to|remember to)\s+"""), "")
+        fun take(pattern: String): String? {
+            val hit = Regex(pattern, RegexOption.IGNORE_CASE).find(text) ?: return null
+            text = text.replaceRange(hit.range, " ")
+            return hit.value.lowercase()
         }
-
-        val parsedTime = parseTime(lower)
-        val time = parsedTime ?: timestamp.plusMinutes(5).toLocalTime().withSecond(0).withNano(0)
-
+        val today = now.toLocalDate()
+        val relative = take("""\bin\s+\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m|days?)\b""")
+        val dateToken = take("""\b(?:day after tomorrow|tomorrow|today|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?)\b""")
+        val named = take("""\b(?:every\s+|next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""")
+        val repeat = take("""\b(?:every weekday|weekdays|every week|weekly|every day|daily|every month|monthly)\b""")
         val recurrence = when {
-            "every day" in lower || "daily" in lower -> RecurrenceType.DAILY
-            "weekdays" in lower || "every weekday" in lower -> RecurrenceType.WEEKDAYS
-            "every week" in lower || "weekly" in lower -> RecurrenceType.WEEKLY
-            "every month" in lower || "monthly" in lower -> RecurrenceType.MONTHLY
+            named?.startsWith("every") == true -> RecurrenceType.WEEKLY
+            repeat == "weekdays" || repeat == "every weekday" -> RecurrenceType.WEEKDAYS
+            repeat?.contains("month") == true -> RecurrenceType.MONTHLY
+            repeat?.contains("week") == true -> RecurrenceType.WEEKLY
+            repeat != null -> RecurrenceType.DAILY
             else -> RecurrenceType.NONE
         }
-
-        val priority = when {
-            "critical" in lower || "urgent" in lower -> Priority.CRITICAL
-            "high" in lower -> Priority.HIGH
-            "low" in lower -> Priority.LOW
+        val clock = take("""\b(?:at\s+)?(?:\d{1,2}(?::\d+)?\s*(?:am|pm)|\d{1,2}:\d+)\b""")
+        val priority = when (take("""\b(?:critical|urgent|(?:high|low|medium)\s+priority)\b""")?.substringBefore(" ")) {
+            "critical", "urgent" -> Priority.CRITICAL
+            "high" -> Priority.HIGH
+            "low" -> Priority.LOW
             else -> Priority.MEDIUM
         }
-
-        val title = raw
-            .replace(Regex("(?i)remind me to\\s*"), "")
-            .replace(Regex("(?i)remember to\\s*"), "")
-            .replace(Regex("(?i)at\\s+\\d{1,2}(:\\d{2})?\\s*(am|pm)?"), "")
-            .replace(Regex("(?i)(tomorrow|day after tomorrow|today)"), "")
-            .replace(Regex("(?i)every day|daily|every week|weekly|every month|monthly|weekdays|every weekday"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .ifBlank { "Reminder" }
-
-        TaskDraft(
-            title = title.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() },
-            date = if (parsedTime == null && date == now) timestamp.plusMinutes(5).toLocalDate() else date,
-            time = time,
-            recurrence = recurrence,
-            priority = priority,
-            description = "Created from chat"
-        )
-    }
-
-    private fun parseDate(text: String): LocalDate? {
-        val slash = Regex("\\b(\\d{1,2})/(\\d{1,2})(?:/(\\d{2,4}))?\\b").find(text)
-        if (slash != null) {
-            val d = slash.groupValues[1].toIntOrNull() ?: return null
-            val m = slash.groupValues[2].toIntOrNull() ?: return null
-            val yRaw = slash.groupValues.getOrNull(3).orEmpty()
-            val y = when {
-                yRaw.isBlank() -> LocalDate.now().year
-                yRaw.length == 2 -> 2000 + yRaw.toInt()
-                else -> yRaw.toIntOrNull() ?: LocalDate.now().year
+        require(!Regex("""(?i)\b(?:in\s+\d|at\s+\d|every\b|\d+[/-]\d+|next\s+week|noon|midnight)""").containsMatchIn(text)) {
+            "Please specify one date and time, for example tomorrow at 9am."
+        }
+        val whenDue = if (relative != null) {
+            require(clock == null && dateToken == null && named == null) { "Use either a duration or a date and time." }
+            val amount = Regex("""\d+""").find(relative)!!.value.toLong()
+            require(amount in 1..525600) { "Check the duration." }
+            when {
+                "day" in relative -> now.plusDays(amount)
+                "h" in relative -> now.plusHours(amount)
+                else -> now.plusMinutes(amount)
+            }.withSecond(0).withNano(0)
+        } else {
+            require(clock != null) { "Include a time such as 9am or 18:30." }
+            val nums = Regex("""\d+""").findAll(clock).map { it.value }.toList()
+            var hour = nums.first().toInt()
+            val minute = nums.getOrNull(1) ?: "00"
+            require(minute.length == 2 && minute.toInt() < 60) { "Check the minutes." }
+            if (clock.endsWith("m")) {
+                require(hour in 1..12) { "Use 1–12 with am or pm." }
+                hour = hour % 12 + if (clock.endsWith("pm")) 12 else 0
             }
-            return runCatching { LocalDate.of(y, m, d) }.getOrNull()
+            require(hour in 0..23) { "Check the hour." }
+            val time = LocalTime.of(hour, minute.toInt())
+            require(named == null || dateToken == null) { "Specify just one day." }
+            var date = when (dateToken) {
+                null, "today" -> today
+                "tomorrow" -> today.plusDays(1)
+                "day after tomorrow" -> today.plusDays(2)
+                else -> try {
+                    if ('/' in dateToken) {
+                        val parts = dateToken.split('/').map { it.toInt() }
+                        val year = parts.getOrNull(2)?.let { if (it < 100) 2000 + it else it } ?: today.year
+                        LocalDate.of(year, parts[1], parts[0]).also {
+                            require(parts.size == 3 || it >= today) { "That date has passed. Specify the year." }
+                        }
+                    } else LocalDate.parse(dateToken)
+                } catch (_: DateTimeException) { error("Invalid date. Use DD/MM/YYYY or YYYY-MM-DD.") }
+            }
+            if (named != null) {
+                val day = DayOfWeek.valueOf(named.substringAfterLast(' ').uppercase())
+                date = today.with(TemporalAdjusters.nextOrSame(day))
+                if (date == today && (!time.isAfter(now.toLocalTime()) || named.startsWith("next"))) date = date.plusWeeks(1)
+            } else if (dateToken == null && !time.isAfter(now.toLocalTime())) {
+                date = when (recurrence) {
+                    RecurrenceType.MONTHLY -> today.plusMonths(1)
+                    RecurrenceType.WEEKLY -> today.plusWeeks(1)
+                    else -> today.plusDays(1)
+                }
+            }
+            if (recurrence == RecurrenceType.WEEKDAYS) while (date.dayOfWeek.value > 5) date = date.plusDays(1)
+            date.atTime(time)
         }
-        return null
-    }
-
-    private fun parseTime(text: String): LocalTime? {
-        val twelveHour = Regex("\\b(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)\\b").find(text)
-        if (twelveHour != null) {
-            var h = twelveHour.groupValues[1].toIntOrNull() ?: return null
-            val min = twelveHour.groupValues[2].toIntOrNull() ?: 0
-            val ap = twelveHour.groupValues[3]
-            if (ap == "pm" && h != 12) h += 12
-            if (ap == "am" && h == 12) h = 0
-            return runCatching { LocalTime.of(h, min) }.getOrNull()
-        }
-
-        val twentyFour = Regex("\\b([01]?\\d|2[0-3]):([0-5]\\d)\\b").find(text)
-        if (twentyFour != null) {
-            val value = twentyFour.value
-            return runCatching { LocalTime.parse(value, DateTimeFormatter.ofPattern("H:mm")) }.getOrNull()
-        }
-
-        return null
+        val title = text.trim().replace(Regex("""\s+"""), " ").replace(Regex("""(?i)\s+(?:on|at)$"""), "")
+        require(title.isNotBlank()) { "Include a reminder title." }
+        return TaskDraft(localFallback = true, title = title.replaceFirstChar { it.uppercase() },
+            date = whenDue.toLocalDate(), time = whenDue.toLocalTime(), recurrence = recurrence, priority = priority)
     }
 }
