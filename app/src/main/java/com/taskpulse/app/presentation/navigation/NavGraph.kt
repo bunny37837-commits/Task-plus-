@@ -1,6 +1,12 @@
 package com.taskpulse.app.presentation.navigation
 
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import com.taskpulse.app.presentation.components.LocalUndo
+import com.taskpulse.app.presentation.components.LocalUndoScope
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -37,7 +43,14 @@ sealed class Screen(val route: String) {
 }
 
 @Composable
-fun TaskPulseNavGraph(navController: NavHostController = rememberNavController()) {
+fun TaskPulseNavGraph(initialId: Long = -1, navController: NavHostController = rememberNavController()) {
+    androidx.compose.runtime.LaunchedEffect(initialId) {
+        if (initialId > 0 && navController.currentDestination?.route == Screen.Home.route)
+            navController.navigate(Screen.TaskDetail.withId(initialId))
+    }
+    val undo = remember { SnackbarHostState() }
+    CompositionLocalProvider(LocalUndo provides undo, LocalUndoScope provides rememberCoroutineScope()) {
+    Box(Modifier.fillMaxSize()) {
     NavHost(navController = navController, startDestination = Screen.Home.route) {
 
         composable(Screen.Home.route) {
@@ -96,5 +109,8 @@ fun TaskPulseNavGraph(navController: NavHostController = rememberNavController()
         composable(Screen.AiChat.route) {
             AiChatScreen(onBack = { navController.popBackStack() })
         }
+    }
+    SnackbarHost(undo, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+    }
     }
 }
