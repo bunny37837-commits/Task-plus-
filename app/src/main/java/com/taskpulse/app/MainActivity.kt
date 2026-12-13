@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val darkTheme = appDataStore.darkThemeFlow.collectAsStateWithLifecycle(initialValue = true).value
             TaskPulseTheme(darkTheme = darkTheme) {
-                TaskPulseNavGraph()
+                TaskPulseNavGraph(initialId = intent.getLongExtra("DETAIL", -1L))
             }
         }
     }
@@ -65,8 +65,11 @@ class MainActivity : ComponentActivity() {
         requestBatteryOptimization()
     }
 
+    @Inject lateinit var reminders: com.taskpulse.app.worker.ExactAlarmScheduler
+
     override fun onResume() {
         super.onResume()
+        reminders.requestRecovery()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
             !batteryOptRequested &&
             !isIgnoringBatteryOptimizations()
