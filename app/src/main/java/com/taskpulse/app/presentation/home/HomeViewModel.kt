@@ -2,7 +2,7 @@ package com.taskpulse.app.presentation.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.taskpulse.app.domain.model.Task
+import com.taskpulse.app.domain.model.*
 import com.taskpulse.app.domain.model.TaskStatus
 import com.taskpulse.app.domain.usecase.*
 import com.taskpulse.app.worker.ExactAlarmScheduler
@@ -26,8 +26,7 @@ class HomeViewModel @Inject constructor(
     private val getAllTasksUseCase: GetAllTasksUseCase,
     private val getTasksForDateUseCase: GetTasksForDateUseCase,
     private val getUpcomingTasksUseCase: GetUpcomingTasksUseCase,
-    private val completeTaskUseCase: CompleteTaskUseCase,
-    private val deleteTaskUseCase: DeleteTaskUseCase,
+    private val actions: ReminderActions,
     private val alarmScheduler: ExactAlarmScheduler,
 ) : ViewModel() {
 
@@ -39,14 +38,14 @@ class HomeViewModel @Inject constructor(
         }
     }
     val uiState = combine(getAllTasksUseCase(), _filter, clock) { tasks, filter, now ->
-        val ordered = tasks.sortedBy { it.snoozedUntil ?: it.scheduledDateTime }
-        val today = ordered.filter { (it.snoozedUntil ?: it.scheduledDateTime).toLocalDate() == now.toLocalDate() }
+        val ordered = tasks.sortedBy { it.displayTime }
+        val today = ordered.filter { (it.displayTime).toLocalDate() == now.toLocalDate() }
         val visible = when (filter) {
             HomeFilter.ALL -> ordered
             HomeFilter.TODAY -> today
             HomeFilter.UPCOMING -> ordered.filter {
                 (it.status == TaskStatus.PENDING || it.status == TaskStatus.SNOOZED) &&
-                    !(it.snoozedUntil ?: it.scheduledDateTime).isBefore(now)
+                    !(it.displayTime).isBefore(now)
             }
             HomeFilter.DONE -> ordered.filter { it.status == TaskStatus.COMPLETED }
         }
@@ -56,10 +55,11 @@ class HomeViewModel @Inject constructor(
     fun setFilter(filter: HomeFilter) { _filter.value = filter }
 
     fun completeTask(task: Task) = viewModelScope.launch {
-        completeTaskUseCase(task.id)
+        actions.complete(task.id, task.revision)
     }
 
-    fun deleteTask(task: Task) = viewModelScope.launch {
-        deleteTaskUseCase(task)
+    fun retry(task: Task) = viewModelScope.launch { actions.retry(task) }
+    fun deleteTask(task: Task, only: Boolean) = viewModelScope.launch {
+        actions.delete(task, only)
     }
 }

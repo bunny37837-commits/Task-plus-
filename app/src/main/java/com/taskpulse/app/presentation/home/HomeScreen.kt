@@ -106,7 +106,8 @@ fun HomeScreen(
                     TaskCard(
                         task = task,
                         onComplete = { viewModel.completeTask(task) },
-                        onDelete = { viewModel.deleteTask(task) },
+                        onDelete = { viewModel.deleteTask(task, it) },
+                        onRetry = { viewModel.retry(task) },
                         onClick = { onTaskDetail(task.id) },
                     )
                 }
@@ -169,13 +170,13 @@ private fun SummaryCard(tasks: List<Task>) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(
-                Brush.horizontalGradient(listOf(PrimaryPurple, Color(0xFF5A4FCF), AccentCyan.copy(alpha = 0.8f)))
+                Brush.horizontalGradient(listOf(PrimaryPurple, Color(0xFF5146AB), Color(0xFF006D6B)))
             )
             .padding(20.dp),
     ) {
         Column {
             Text("TODAY'S OVERVIEW", fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                color = Color.White.copy(alpha = 0.7f), letterSpacing = 1.sp)
+                color = Color.White, letterSpacing = 1.sp)
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 SummaryItem("$total", "Total")
@@ -191,7 +192,7 @@ private fun SummaryCard(tasks: List<Task>) {
 private fun SummaryItem(value: String, label: String) {
     Column {
         Text(value, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text(label, fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+        Text(label, fontSize = 12.sp, color = Color.White)
     }
 }
 
