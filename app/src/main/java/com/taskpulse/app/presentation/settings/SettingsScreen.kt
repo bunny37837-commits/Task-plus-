@@ -8,6 +8,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.taskpulse.app.domain.model.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -48,6 +51,7 @@ data class SettingsState(
     val showOverlayDefault: Boolean = true,
     val autoRescheduleMissed: Boolean = false,
     val geminiApiKeyInput: String = "",
+    val edited: Boolean = false,
     val hasGeminiApiKey: Boolean = false,
     val apiSaveMessage: String? = null,
 )
@@ -67,7 +71,7 @@ class SettingsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             appDataStore.geminiApiKeyFlow.collect { key ->
-                _state.update { it.copy(geminiApiKeyInput = key, hasGeminiApiKey = key.isNotBlank()) }
+                _state.update { it.copy(geminiApiKeyInput = key, edited = false, hasGeminiApiKey = key.isNotBlank()) }
             }
         }
         viewModelScope.launch {
@@ -100,12 +104,12 @@ class SettingsViewModel @Inject constructor(
         appDataStore.setAutoRescheduleMissed(v)
     }
     fun setGeminiApiKeyInput(v: String) = _state.update {
-        it.copy(geminiApiKeyInput = v, hasGeminiApiKey = v.isNotBlank(), apiSaveMessage = null)
+        it.copy(geminiApiKeyInput = v, edited = true, apiSaveMessage = null)
     }
 
     fun saveGeminiApiKey() = viewModelScope.launch {
         appDataStore.setGeminiApiKey(_state.value.geminiApiKeyInput)
-        _state.update { it.copy(apiSaveMessage = "Gemini API key saved") }
+        _state.update { it.copy(edited = false, apiSaveMessage = if (it.geminiApiKeyInput.isBlank()) "Key removed" else "Key saved locally · not validated") }
     }
 }
 
@@ -118,6 +122,10 @@ fun SettingsScreen(
     val context = LocalContext.current
     var refreshTick by remember { mutableIntStateOf(0) }
 
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        refreshTick++
+        onPauseOrDispose { }
+    }
     val exactAlarmGranted = remember(refreshTick) { hasExactAlarmPermission(context) }
     val overlayGranted = remember(refreshTick) { hasOverlayPermission(context) }
     val fullScreenIntentGranted = remember(refreshTick) { hasFullScreenIntentPermission(context) }
@@ -142,7 +150,7 @@ fun SettingsScreen(
         }
 
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SettingsSection("Reminder Reliability") {
@@ -210,7 +218,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (state.hasGeminiApiKey) "Status: API key saved" else "Status: No API key saved",
+                    if (state.edited) "Unsaved changes" else if (state.hasGeminiApiKey) "Saved locally · not validated" else "Local scheduling · no saved key",
                     fontSize = 12.sp,
                     color = if (state.hasGeminiApiKey) Success else Danger,
                 )
@@ -280,7 +288,7 @@ private fun SettingsActionButton(label: String, onClick: () -> Unit) {
         shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(containerColor = PrimaryPurple),
     ) {
-        Text(label, color = TextPrimary)
+        Text(label, color = androidx.compose.ui.graphics.Color.White)
     }
 }
 
@@ -331,6 +339,10 @@ private fun hasExactAlarmPermission(context: Context): Boolean {
 }
 
 private fun hasNotificationPermission(context: Context): Boolean {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    if (!manager.areNotificationsEnabled() || manager.notificationChannels.any {
+            it.id.startsWith("task_") && it.importance == NotificationManager.IMPORTANCE_NONE
+        }) return false
     return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
         ContextCompat.checkSelfPermission(
             context,
