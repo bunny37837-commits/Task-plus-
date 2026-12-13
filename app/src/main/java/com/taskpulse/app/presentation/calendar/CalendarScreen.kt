@@ -26,7 +26,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import com.taskpulse.app.domain.model.Task
+import com.taskpulse.app.domain.model.*
 import com.taskpulse.app.domain.usecase.*
 import kotlinx.coroutines.launch
 import com.taskpulse.app.presentation.components.TaskCard
@@ -43,26 +43,23 @@ import javax.inject.Inject
 
 @HiltViewModel
 class CalendarViewModel @Inject constructor(
-    private val completeTask: CompleteTaskUseCase,
-    private val deleteTask: DeleteTaskUseCase,
-    private val getTasksForDateUseCase: GetTasksForDateUseCase,
+    private val actions: ReminderActions,
+    allTasks: GetAllTasksUseCase,
 ) : ViewModel() {
-
     private val _selectedDate = MutableStateFlow(LocalDate.now())
-    private val _currentMonth = MutableStateFlow(YearMonth.now())
-
     val selectedDate = _selectedDate.asStateFlow()
-    val currentMonth = _currentMonth.asStateFlow()
-
-    val tasksForDay: StateFlow<List<Task>> = _selectedDate.flatMapLatest { date ->
-        getTasksForDateUseCase(date)
+    val tasksForDay = combine(selectedDate, allTasks()) { day, rows ->
+        rows.mapNotNull { original ->
+            original.project(day)?.let { it to (it !== original) }
+        }.sortedBy { it.first.displayTime }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun complete(id: Long) = viewModelScope.launch { completeTask(id) }
-    fun delete(task: com.taskpulse.app.domain.model.Task) = viewModelScope.launch { deleteTask(task) }
+    fun complete(t: Task) = viewModelScope.launch { actions.complete(t.id, t.revision) }
+    fun delete(t: Task, only: Boolean) = viewModelScope.launch { actions.delete(t, only) }
+    fun retry(t: Task) = viewModelScope.launch { actions.retry(t) }
     fun selectDate(date: LocalDate) { _selectedDate.value = date }
-    fun nextMonth() { _currentMonth.update { it.plusMonths(1) } }
-    fun prevMonth() { _currentMonth.update { it.minusMonths(1) } }
+    fun nextMonth() { _selectedDate.update { it.plusMonths(1) } }
+    fun prevMonth() { _selectedDate.update { it.minusMonths(1) } }
 }
 
 // ─── Screen ─────────────────────────────────────────────────────────────────
@@ -76,16 +73,17 @@ fun CalendarScreen(
     viewModel: CalendarViewModel = hiltViewModel(),
 ) {
     val selectedDate by viewModel.selectedDate.collectAsStateWithLifecycle()
-    val currentMonth by viewModel.currentMonth.collectAsStateWithLifecycle()
+    val currentMonth = YearMonth.from(selectedDate)
     val tasks by viewModel.tasksForDay.collectAsStateWithLifecycle()
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(Background)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        item { Column {
         // Top bar
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -174,20 +172,15 @@ fun CalendarScreen(
         )
         Spacer(Modifier.height(8.dp))
 
+        } }
         if (tasks.isEmpty()) {
-            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("No tasks this day", color = TextMuted)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(tasks, key = { it.id }) { task ->
-                    TaskCard(task = task, onComplete = { viewModel.complete(task.id) }, onDelete = { viewModel.delete(task) }, onClick = { onTaskDetail(task.id) })
-                }
-                item { Spacer(Modifier.height(16.dp)) }
-            }
+            item { Text("No tasks this day", color = TextMuted, modifier = Modifier.padding(24.dp)) }
+        }
+        items(tasks, key = { it.first.id }) { (task, projected) ->
+            TaskCard(task = task, projected = projected,
+                onComplete = { viewModel.complete(task) }, onDelete = { viewModel.delete(task, it) },
+                onRetry = { viewModel.retry(task) }, onClick = { onTaskDetail(task.id) },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
         }
     }
 }
