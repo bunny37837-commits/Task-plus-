@@ -28,6 +28,14 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "taskpulse.db")
+            .addMigrations(object : androidx.room.migration.Migration(1, 2) {
+                override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE tasks ADD COLUMN revision TEXT NOT NULL DEFAULT ''")
+                    db.execSQL("ALTER TABLE tasks ADD COLUMN anchorDay INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE tasks ADD COLUMN needsAlarm INTEGER NOT NULL DEFAULT 1")
+                    db.execSQL("UPDATE tasks SET revision = lower(hex(randomblob(16))), anchorDay = CAST(substr(scheduledDateTime,9,2) AS INTEGER)")
+                }
+            })
             .build()
 
     @Provides
@@ -44,6 +52,9 @@ object DatabaseModule {
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+    @Binds
+    abstract fun bindAlarms(scheduler: com.taskpulse.app.worker.ExactAlarmScheduler): com.taskpulse.app.domain.usecase.AlarmPort
+
 
     @Binds
     @Singleton
