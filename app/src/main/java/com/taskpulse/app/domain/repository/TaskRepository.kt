@@ -12,13 +12,8 @@ interface TaskRepository {
     fun getUpcomingTasks(): Flow<List<Task>>
     fun getTasksByStatus(status: TaskStatus): Flow<List<Task>>
     suspend fun getTaskById(id: Long): Task?
-    suspend fun markMissed(task: Task): Boolean
-    suspend fun advance(task: Task, history: Task): Boolean
     suspend fun insertTask(task: Task): Long
-    suspend fun updateTask(task: Task)
-    suspend fun deleteTask(task: Task)
-    suspend fun completeTask(id: Long, completedAt: LocalDateTime)
-    suspend fun snoozeTask(id: Long, snoozedUntil: LocalDateTime)
-    suspend fun updateStatus(id: Long, status: TaskStatus)
+    suspend fun replace(old: Task, next: Task?, history: List<Task> = emptyList()): Boolean
+    suspend fun alarmState(task: Task, missing: Boolean)
     fun getPendingTasksForReschedule(): Flow<List<Task>>
 }
